@@ -98,18 +98,18 @@ JWT không phải "cơ chế đăng nhập" — nó là **vật mang kết quả
 
 ## 4. Dòng chảy đầy đủ: từ login tới chặn 403
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant A as Auth server (AuthN)
-    participant R as Resource API (AuthZ)
-    U->>A: 1. login (user/pass/OTP)  ← AUTHENTICATION
-    A->>A: 2. xác minh danh tính
-    A-->>U: 3. JWT { sub:42, role:"editor", scope:"read write" }
-    U->>R: 4. DELETE /orders/9  (Bearer JWT)
-    R->>R: 5. verify chữ ký + exp (token hợp lệ?)  ← vẫn là kiểm token, chưa AuthZ
-    R->>R: 6. đọc role/scope → "editor có được DELETE order?"  ← AUTHORIZATION
-    R-->>U: 7. 403 Forbidden (editor chỉ read/write, không delete)
+```d2 title="Đăng nhập thành công không đồng nghĩa có quyền xóa"
+shape: sequence_diagram
+client: "Người dùng"
+issuer: "Auth Server"
+api: "Resource API"
+client -> issuer: "Đăng nhập"
+issuer."Xác minh danh tính"
+issuer -> client: "Access JWT — sub, role và scope" {style.stroke-dash: 4}
+client -> api: "DELETE /orders/9 — Bearer JWT"
+api."Verify chữ ký và claims theo policy"
+api."Kiểm quyền xóa đơn hàng"
+api -> client: "403 Forbidden — editor không có quyền xóa" {style.stroke-dash: 4}
 ```
 
 ```

@@ -25,7 +25,7 @@ description: "Mổ xẻ chi tiết từng bước server validate JWT: từ tác
 
 ## 1. Bối cảnh: Token hợp lệ trên jwt.io nhưng server trả 401
 
-Bạn vừa build xong tính năng login. Frontend nhận token từ auth server, paste lên jwt.io — mọi thứ "đẹp": header đúng, payload có đủ claims, signature verified. Nhưng gọi API:
+Bạn vừa build xong tính năng login. Bạn kiểm tra một token **giả lập** bằng công cụ offline: header đúng định dạng, payload có claims và chữ ký khớp với khóa thử. Không đưa token thật lên công cụ công cộng. Nhưng gọi API:
 
 ```text
 GET /api/orders
@@ -37,7 +37,7 @@ HTTP/1.1 401 Unauthorized
 
 Bạn bối rối: *"jwt.io bảo hợp lệ, sao server reject?"*
 
-Lý do: jwt.io chỉ verify **signature**. Server phải kiểm tra **nhiều thứ hơn** — `exp` hết hạn chưa, `iss` có đúng auth server không, `aud` có dành cho service này không, token đã bị revoke chưa. Signature đúng ≠ token hợp lệ.
+Lý do: xác nhận chữ ký không kiểm được chính sách của API. Server phải kiểm tra **nhiều thứ hơn** — `exp` hết hạn chưa, `iss` có đúng auth server không, `aud` có dành cho service này không, token đã bị revoke chưa. Signature đúng ≠ token hợp lệ.
 
 > [!IMPORTANT]
 > Validate JWT **không phải chỉ verify signature**. Đó chỉ là 1 trong 7 bước. Token có signature hợp lệ vẫn bị reject vì: (1) hết hạn, (2) sai audience, (3) sai issuer, (4) đã bị revoke, (5) chưa tới thời điểm hiệu lực (`nbf`), (6) sai thuật toán. Mỗi bước bỏ qua = một lỗ hổng bảo mật.
@@ -48,57 +48,17 @@ Trong doc này, ta sẽ đi qua **từng bước** server validate JWT, từ lú
 
 ## 2. Tổng quan: 7 bước validate — pipeline từ đầu đến cuối
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────────╮
-│              JWT VALIDATION PIPELINE — 7 BƯỚC                           │
-│                                                                         │
-│  Token string từ client                                                 │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─ Bước 1: TÁCH CHUỖI ────────────────────────────────────────────┐    │
-│  │  Split bằng "." → phải ra đúng 3 phần                           │    │
-│  │  Nếu không → 401 ngay (không phải JWT hợp lệ)                   │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│  ┌─ Bước 2: DECODE HEADER ──────────────────────────────────────────┐   │
-│  │  Base64URL decode phần 1 → JSON                                  │   │
-│  │  Đọc alg, kid, typ                                               │   │
-│  │  Kiểm tra alg có nằm trong whitelist không                       │   │
-│  └───────────────────────────────────────────────┬──────────────────┘   │
-│                                                  ▼                      │
-│  ┌─ Bước 3: CHỌN KEY ──────────────────────────────────────────────┐    │
-│  │  Dựa vào alg + kid → tìm đúng key để verify                     │    │
-│  │  HS256: lấy shared secret                                       │    │
-│  │  RS256: lấy public key (từ config hoặc JWKS endpoint)           │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│  ┌─ Bước 4: VERIFY SIGNATURE ──────────────────────────────────────┐    │
-│  │  Tính lại signature từ header + payload + key                   │    │
-│  │  So với signature trong token                                   │    │
-│  │  Không khớp → 401 (token bị giả mạo hoặc sai key)               │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│  ┌─ Bước 5: DECODE PAYLOAD ────────────────────────────────────────┐    │
-│  │  Base64URL decode phần 2 → JSON claims                          │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│  ┌─ Bước 6: VALIDATE CLAIMS ───────────────────────────────────────┐    │
-│  │  exp: hết hạn chưa?                                             │    │
-│  │  nbf: đã tới thời điểm hiệu lực chưa?                           │    │
-│  │  iss: đúng issuer?                                              │    │
-│  │  aud: đúng audience?                                            │    │
-│  │  Bất kỳ claim nào fail → 401                                    │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│  ┌─ Bước 7: KIỂM TRA BỔ SUNG ──────────────────────────────────────┐    │
-│  │  Token đã bị revoke chưa? (blacklist check)                     │    │
-│  │  IP/device context có khớp không?                               │    │
-│  │  Rate limit per-token                                           │    │
-│  └───────────────────────────────────────────────┬─────────────────┘    │
-│                                                  ▼                      │
-│                                           ✅ TOKEN HỢP LỆ               │
-│                                           Tiếp tục xử lý request        │
-╰─────────────────────────────────────────────────────────────────────────╯
+```d2 title="Bảy bước từ nhận Bearer token tới kiểm tra quyền"
+direction: down
+split: 1. Tách các phần JWS Compact
+header: 2. Decode header; đối chiếu alg với allowlist
+key: 3. Chọn khóa từ cấu hình hoặc JWKS đã tin cậy
+signature: 4. Verify chữ ký trên signing input đã nhận
+payload: 5. Decode payload thành claims
+claims: 6. Kiểm issuer, audience, exp, nbf và profile
+revocation: 7. Kiểm trạng thái thu hồi nếu policy yêu cầu
+next: Tiếp tục kiểm quyền cho thao tác
+split -> header -> key -> signature -> payload -> claims -> revocation -> next
 ```
 
 Mỗi bước là một "cửa ải". Token phải qua **tất cả** — fail ở bất kỳ bước nào → reject ngay, không chạy các bước sau.
@@ -624,32 +584,29 @@ Mỗi token (jti) hoặc mỗi user (sub) có rate limit riêng:
 
 ## 10. Pipeline hoàn chỉnh — Flowchart quyết định
 
-```mermaid
-flowchart TD
-    A[Nhận token từ Authorization header] --> B{Có prefix 'Bearer '?}
-    B -- Không --> R1[❌ 401 - Missing token]
-    B -- Có --> C[Tách chuỗi bằng dấu chấm]
-    C --> D{Đúng 3 phần?}
-    D -- Không --> R2[❌ 401 - Malformed token]
-    D -- Có --> E[Base64URL decode header]
-    E --> F{alg trong whitelist?}
-    F -- Không --> R3[❌ 401 - Unsupported algorithm]
-    F -- Có --> G[Tìm key dựa vào alg + kid]
-    G --> H{Tìm được key?}
-    H -- Không --> R4[❌ 401 - Unknown key]
-    H -- Có --> I[Verify signature]
-    I --> J{Signature hợp lệ?}
-    J -- Không --> R5[❌ 401 - Invalid signature]
-    J -- Có --> K[Decode payload claims]
-    K --> L{exp còn hạn?}
-    L -- Không --> R6[❌ 401 - Token expired]
-    L -- Có --> M{iss đúng?}
-    M -- Không --> R7[❌ 401 - Invalid issuer]
-    M -- Có --> N{aud đúng?}
-    N -- Không --> R8[❌ 401 - Invalid audience]
-    N -- Có --> O{Token bị revoke?}
-    O -- Có --> R9[❌ 401 - Token revoked]
-    O -- Không --> P[✅ 200 - Token hợp lệ, tiếp tục xử lý]
+```d2 title="Điểm dừng trong quá trình xác thực access token"
+direction: down
+bearer: Có Bearer token? {shape: diamond}
+format: JWS compact đúng định dạng? {shape: diamond}
+key: Alg và khóa phù hợp policy? {shape: diamond}
+signature: Chữ ký hợp lệ? {shape: diamond}
+claims: Claims đúng profile và còn hiệu lực? {shape: diamond}
+revoked: Đã bị thu hồi theo policy? {shape: diamond}
+missing: 401 — Bearer challenge
+invalid: 401 — invalid_token
+next: Tiếp tục kiểm quyền cho thao tác
+bearer -> missing: Không
+bearer -> format: Có
+format -> key: Có
+format -> invalid: Không
+key -> signature: Có
+key -> invalid: Không
+signature -> claims: Có
+signature -> invalid: Không
+claims -> revoked: Có
+claims -> invalid: Không
+revoked -> invalid: Có
+revoked -> next: Không
 ```
 
 ---

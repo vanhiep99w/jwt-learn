@@ -147,20 +147,17 @@ Thực tế thường KẾT HỢP cả hai:
 
 ## 6. Silent refresh — gia hạn không làm phiền user
 
-```mermaid
-sequenceDiagram
-    participant U as User (browser)
-    participant Cl as Client app
-    participant API as Resource API
-    participant Auth as /token
-    U->>Cl: thao tác
-    Cl->>API: gọi API (access token)
-    API-->>Cl: 401 (access đã hết hạn)
-    Cl->>Auth: refresh (dùng refresh token)
-    Auth-->>Cl: access MỚI (+ refresh mới)
-    Cl->>API: gọi lại request cũ (access mới)
-    API-->>Cl: 200 ✅
-    Note over U: user KHÔNG thấy gì — liền mạch
+```d2 title="Làm mới access token sau lỗi hết hạn"
+shape: sequence_diagram
+app: "Client app"
+api: "Resource API"
+issuer: "Token endpoint"
+app -> api: "Gọi API với access token"
+api -> app: "401 invalid_token — token hết hạn trong ví dụ này" {style.stroke-dash: 4}
+app -> issuer: "Xin token mới bằng refresh token"
+issuer -> app: "Access token mới nếu phiên còn hiệu lực" {style.stroke-dash: 4}
+app -> api: "Retry một lần khi thao tác có thể thử lại an toàn"
+api -> app: "200 OK nếu vẫn có quyền" {style.stroke-dash: 4}
 ```
 
 ```diagram

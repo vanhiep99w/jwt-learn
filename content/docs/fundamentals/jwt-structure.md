@@ -47,23 +47,13 @@ Trong doc này, ta sẽ mổ xẻ từng byte:
 
 ## 2. Nhìn từ xa: 3 phần, 2 dấu chấm
 
-Mọi JWT (dạng compact) đều có cấu trúc cố định:
+Một **JWT được ký dưới dạng JWS Compact** có ba phần. [JWE Compact](/cryptography/jwe-encrypted-token/) là định dạng khác, có năm phần.
 
-```diagram
-╭────────────────────────────────────────────────────────────────────────╮
-│                        JWT Compact Serialization                       │
-│                                                                        │
-│   HEADER          .        PAYLOAD         .        SIGNATURE          │
-│   (Base64URL)     │        (Base64URL)     │        (Base64URL)        │
-│                   │                        │                           │
-│   eyJhbGci...     .        eyJzdWIi...     .        SflKxwRJ...        │
-│                                                                        │
-│   ◄── Phần 1 ──►  ◄── Phần 2 ──────────►  ◄── Phần 3 ──────────►       │
-│   Metadata         Data (claims)            Chữ ký số                  │
-│   (thuật toán,     (user info,              (chứng minh                │
-│    loại token)      thời hạn, ...)           không bị sửa)             │
-╰────────────────────────────────────────────────────────────────────────╯
+```text
+BASE64URL(header) . BASE64URL(payload) . BASE64URL(signature)
 ```
+
+Khoảng trắng ở đây chỉ để dễ đọc. Chuỗi thật không có khoảng trắng quanh dấu chấm.
 
 Quy tắc:
 
@@ -71,7 +61,7 @@ Quy tắc:
 |---|------|-----------|--------|-------------|
 | 1 | **Header** | Khai báo thuật toán ký, loại token | Server (issuer) | Bất kỳ ai (chỉ encode, không encrypt) |
 | 2 | **Payload** | Chứa claims — thông tin về user/session | Server (issuer) | Bất kỳ ai (chỉ encode, không encrypt) |
-| 3 | **Signature** | Chứng minh Header + Payload chưa bị sửa | Server (issuer) | Server verify (cần secret/key) |
+| 3 | **Signature** | Cho phép kiểm tra tính toàn vẹn của Header + Payload | Server (issuer) | Ai cũng đọc được bytes; cần khóa phù hợp để verify |
 
 > [!NOTE]
 > JWT **không mã hóa** (encrypt) payload. Nó chỉ **encode** (Base64URL) — bất kỳ ai có token đều đọc được payload. Muốn mã hóa nội dung, dùng **JWE** (JSON Web Encryption), không phải JWT thường.

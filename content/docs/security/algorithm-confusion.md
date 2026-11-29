@@ -58,28 +58,22 @@ Kẻ tấn công đã:
 
 ### 2.1. Nguyên nhân cốt lõi
 
-JWT header chứa trường `alg` cho biết thuật toán ký. Khi server **đọc `alg` từ token** để quyết định cách verify, kẻ tấn công kiểm soát được **cách server verify**:
+JWT header chứa trường `alg` cho biết thuật toán ký. `alg` là dữ liệu đầu vào, không phải policy. Verifier đối chiếu nó với cấu hình của ứng dụng trước khi chọn thao tác mật mã.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  FLOW BÌNH THƯỜNG (RS256):                                          │
-│                                                                     │
-│  Auth server:  Sign(private_key, payload)  →  token (alg: RS256)    │
-│  API server:   Đọc alg=RS256 → Verify(public_key, token) → ✅       │
-│                                                                     │
-│  ────────────────────────────────────────────────────────────────── │
-│                                                                     │
-│  FLOW TẤN CÔNG (Algorithm Confusion):                               │
-│                                                                     │
-│  Kẻ tấn công: Sign(public_key_as_hmac, payload) → token (alg:HS256) │
-│  API server:  Đọc alg=HS256 → Verify(???, token)                    │
-│                                                                     │
-│  ??? = cái gì? Server có cấu hình KEY nào?                          │
-│     → Server có public_key (để verify RS256)                        │
-│     → Nếu code verify HS256 cũng dùng public_key làm HMAC secret    │
-│     → HMAC(public_key, payload) == signature kẻ tấn công tạo        │
-│     → ✅ PASS! Kẻ tấn công bypass thành công!                       │
-╰─────────────────────────────────────────────────────────────────────╯
+```d2 title="Verifier chọn chính sách từ cấu hình của ứng dụng"
+direction: down
+policy: Cấu hình cố định thuật toán và loại khóa cho từng issuer
+header: Đọc header chưa được tin cậy
+match: Thuật toán và khóa phù hợp policy? {shape: diamond}
+verify: Verify chữ ký bằng khóa tin cậy
+claims: Kiểm issuer, audience và claims bắt buộc
+reject: Từ chối token, không thử thuật toán khác
+policy -> match
+header -> match
+match -> verify: Có
+match -> reject: Không
+verify -> claims: Chữ ký hợp lệ
+verify -> reject: Chữ ký không hợp lệ
 ```
 
 ### 2.2. Tại sao nó hoạt động — Sự nhầm lẫn giữa "key" trong symmetric vs asymmetric

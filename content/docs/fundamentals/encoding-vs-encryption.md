@@ -47,21 +47,12 @@ Trông "loằng ngoằng khó đọc" nên nhiều người kết luận: *"nộ
 
 Gốc rễ hiểu lầm là trộn lẫn bốn thứ khác nhau hoàn toàn:
 
-```
-┌──────────────┬──────────────────────────┬─────────┬──────────────────────────┐
-│ Khái niệm    │ Mục đích                 │ Có khoá?│ Đảo ngược được?          │
-├──────────────┼──────────────────────────┼─────────┼──────────────────────────┤
-│ ENCODING     │ đổi cách biểu diễn       │ KHÔNG   │ CÓ (ai cũng decode)      │
-│ (base64url)  │ (bytes ↔ text an toàn)   │         │                          │
-│ ENCRYPTION   │ GIẤU nội dung (bí mật)   │ CÓ      │ chỉ với khoá đúng        │
-│ (AES, JWE)   │                          │         │                          │
-│ HASHING      │ dấu vân tay 1 chiều      │ KHÔNG*  │ KHÔNG (1 chiều)          │
-│ (SHA-256)    │                          │         │                          │
-│ SIGNING      │ chứng minh toàn vẹn+nguồn│ CÓ      │verify được (không "giải")│
-│ (HMAC, RSA)  │                          │         │                          │
-└──────────────┴──────────────────────────┴─────────┴──────────────────────────┘
-   * HMAC = hashing CÓ khoá; dùng cho signing.
-```
+| Khái niệm | Mục đích | Có cần khóa? | Đọc lại dữ liệu gốc? |
+|---|---|---|---|
+| Encoding (Base64URL) | Đổi cách biểu diễn | Không | Có, bằng bảng mã |
+| Encryption (AES-GCM) | Giữ bí mật dữ liệu | Có | Có, với khóa phù hợp |
+| Hashing (SHA-256) | Tạo dấu vân tay một chiều | Không | Không có phép đảo ngược |
+| Chữ ký hoặc MAC (RSA, HMAC) | Xác minh nguồn và tính toàn vẹn | Có | Không dùng để mã hóa dữ liệu |
 
 ```
 JWT (JWS) DÙNG:  ENCODING (base64url) + SIGNING (chữ ký)

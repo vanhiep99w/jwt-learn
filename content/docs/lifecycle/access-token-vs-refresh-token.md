@@ -88,21 +88,21 @@ cấp ──▶ [đang hiệu lực: 0 → 15']  ──exp──▶ [hết hạn
 
 ## 4. Vòng đời: refresh và luồng gia hạn
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant A as Auth Server (/token)
-    participant S as Refresh Store (DB)
-    Note over C: access token hết hạn
-    C->>A: POST /token (grant=refresh, refresh_token=RT1)
-    A->>S: tra hash(RT1): tồn tại? chưa thu hồi? chưa hết hạn?
-    alt RT1 hợp lệ
-        A->>S: vô hiệu RT1, tạo RT2 (rotation)
-        A-->>C: access mới + RT2
-    else RT1 sai / đã thu hồi / đã dùng lại
-        A->>S: (nếu reuse) thu hồi CẢ HỌ token của session
-        A-->>C: 401 — buộc đăng nhập lại
-    end
+```d2 title="Refresh rotation và xử lý reuse"
+direction: down
+request: Client gửi RT1 đến token endpoint
+store: Auth Server tra hash RT1 trong refresh store
+status: RT1 ở trạng thái nào? {shape: diamond}
+rotate: Vô hiệu RT1 và tạo RT2 trong cùng giao dịch
+issue: Trả access token mới và RT2
+revoke: Thu hồi chuỗi refresh token của phiên
+reject: "Token endpoint từ chối: invalid_grant"
+request -> store -> status
+status -> rotate: Đang hoạt động
+rotate -> issue
+status -> revoke: Phát hiện reuse
+revoke -> reject
+status -> reject: Không tồn tại, hết hạn hoặc đã thu hồi
 ```
 
 ```diagram

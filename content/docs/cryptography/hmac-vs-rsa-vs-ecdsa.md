@@ -3,8 +3,6 @@ title: "HMAC vs RSA vs ECDSA — Deep Dive"
 description: "Mổ xẻ ba họ thuật toán ký JWT — HMAC (đối xứng), RSA và ECDSA/EdDSA (bất đối xứng): mô hình tin cậy, ví dụ ký/verify tính TAY bằng số nhỏ, nội tại sinh khóa & vì sao bài toán nền khó, kích thước/hiệu năng (ops/sec), side-channel theo từng thuật toán, và cây quyết định chọn HS256/RS256/ES256/PS256/EdDSA. Kèm code Node.js thuần và anti-patterns."
 ---
 
-# HMAC vs RSA vs ECDSA — Deep Dive
-
 ## Mục lục
 
 - [Khi nào HS256 đủ, khi nào nó thành nợ kỹ thuật](#1-khi-nào-hs256-đủ-khi-nào-nó-thành-nợ-kỹ-thuật)
@@ -49,20 +47,18 @@ Doc này mổ xẻ ba họ thuật toán *tới tận số học bên trong* (k�
 
 Mọi thuật toán ký JWT rơi vào đúng một trong hai thế giới:
 
-```diagram
-ĐỐI XỨNG (symmetric) — HMAC: HS256 / HS384 / HS512
-   ┌──────────────┐                       ┌──────────────┐
-   │   Người ký   │── cùng 1 secret K ───▶│  Người verify│
-   └──────────────┘                       └──────────────┘
-   Ký:    tag = HMAC(K, data)
-   Verify: HMAC(K, data) == tag   ← cần CHÍNH secret K → verify được thì cũng ký được
-
-BẤT ĐỐI XỨNG (asymmetric) — RSA: RS*/PS*  |  EC: ES*  |  EdDSA
-   ┌──────────────┐   private key d        public key e    ┌──────────────┐
-   │   Người ký   │── ký bằng d ──▶ token ──▶ verify bằng e│  Người verify│
-   └──────────────┘   (giữ tuyệt mật)      (công khai)     └──────────────┘
-   Ký:    sig = Sign(privKey, data)        ← chỉ ai có privKey mới ký được
-   Verify: Verify(pubKey, data, sig)       ← public key KHÔNG ký được
+```d2 title="Bên verify HMAC cũng giữ khóa có thể ký"
+direction: down
+hmac: Đối xứng — HMAC {
+  issuer: Issuer giữ shared secret
+  api: API cũng giữ shared secret
+  issuer -> api: Token có MAC
+}
+asymmetric: Bất đối xứng — RSA / EC / EdDSA {
+  issuer: Issuer giữ private key
+  api: API chỉ cần public key
+  issuer -> api: Token có chữ ký
+}
 ```
 
 Khác biệt cốt lõi chỉ nằm ở một câu: **người verify có ký lại được không?**

@@ -92,13 +92,15 @@ Hai bất biến phải giữ:
 
 ## 4. Vòng đời một khóa ký
 
-```mermaid
-stateDiagram-v2
-    [*] --> Pending: sinh cặp khóa, đẩy public vào JWKS
-    Pending --> Active: verifier đã thấy khóa (qua cache) → bắt đầu ký
-    Active --> Retiring: khóa mới lên Active, khóa này ngừng ký
-    Retiring --> Retired: token cuối cùng nó ký đã hết hạn
-    Retired --> [*]: gỡ khỏi JWKS, hủy private key
+```d2 title="Vòng đời khóa ký khi xoay định kỳ"
+direction: right
+pending: Pending — đã công bố public key
+active: Active — ký và verify
+retiring: Retiring — chỉ verify
+retired: Retired — bỏ khỏi JWKS
+pending -> active: Verifier đã có thể lấy khóa mới
+active -> retiring: Issuer chuyển khóa ký
+retiring -> retired: Token cũ đã hết hạn, kể cả leeway
 ```
 
 | Trạng thái | Có trong JWKS? | Dùng để ký? | Dùng để verify? | Ở trạng thái này bao lâu |

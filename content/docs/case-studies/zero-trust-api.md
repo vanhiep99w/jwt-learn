@@ -411,29 +411,24 @@ Sơ đồ kiến trúc một cụm API zero trust hoàn chỉnh:
 
 Trọn bộ luồng một request đi qua cụm zero trust:
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant G as Gateway
-    participant O as Order Service
-    participant P as Payment Service
-    participant D as Database
-    C->>G: GET /api/orders (Bearer JWT)
-    Note over G: 1. Verify JWT (chữ ký, exp, iss, aud)
-    Note over G: 2. Coarse policy: scope check
-    Note over G: 3. Strip Authorization
-    G->>O: request + X-User-Id, X-Tenant (đã ký)
-    Note over O,G: mTLS: Order verify cert gateway
-    Note over O: 4. Re-verify JWT (nếu forward) hoặc verify chữ ký header
-    Note over O: 5. Fine policy: user có quyền order này không?
-    O->>P: gọi payout (forward JWT hoặc service token)
-    Note over P,O: mTLS: Payment verify cert Order
-    Note over P: 6. Re-verify JWT + check payout policy
-    P->>D: query (RLS filter tenant)
-    D-->>P: data
-    P-->>O: payout OK
-    O-->>G: order OK
-    G-->>C: 200 OK
+```d2 title="Kiểm tra danh tính tại từng ranh giới"
+shape: sequence_diagram
+client: "Client"
+gateway: "Gateway"
+order: "Order Service"
+payment: "Payment Service"
+db: "Database"
+client -> gateway: "GET /api/orders — Bearer JWT"
+gateway."Verify token và kiểm tra scope ở biên"
+gateway -> order: "mTLS — user context được ký hoặc token dành cho Order"
+order."Xác minh caller, user context và quyền đọc order"
+order -> payment: "mTLS — token dành riêng cho Payment"
+payment."Xác minh caller, token và chính sách của thao tác"
+payment -> db: "Truy vấn ràng buộc tenant"
+db -> payment: "Dữ liệu trong tenant" {style.stroke-dash: 4}
+payment -> order: "Kết quả đã kiểm quyền" {style.stroke-dash: 4}
+order -> gateway: "Order" {style.stroke-dash: 4}
+gateway -> client: "200 OK" {style.stroke-dash: 4}
 ```
 
 **Sáu điểm verify** độc lập trong một request — đây là "defense-in-depth" thực sự. Kẻ tấn công phải vượt **tất cả** sáu điểm, và chiếm 1 service không giúp vượt điểm khác.

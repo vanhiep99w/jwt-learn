@@ -3,8 +3,6 @@ title: "Common JWT Vulnerabilities — Deep Dive"
 description: "Mục lục lỗ hổng JWT thực chiến, mổ từng loại với cơ chế tấn công từng bước và cách vá: alg:none, HMAC secret yếu (kèm tốc độ brute-force thật), không verify chữ ký (chỉ decode), bỏ kiểm exp/nbf/aud/iss, kid injection (path traversal/SQLi), jku/x5u/jwk header injection, claim & type confusion, replay, lộ dữ liệu trong payload, JWT bomb/DoS. Kèm bảng đối chiếu lỗ hổng↔phòng thủ, PoC định lượng và checklist verifier an toàn."
 ---
 
-# Common JWT Vulnerabilities — Deep Dive
-
 ## Mục lục
 
 - [1. Lỗ hổng JWT đến từ đâu](#1-lỗ-hổng-jwt-đến-từ-đâu)
@@ -30,17 +28,10 @@ description: "Mục lục lỗ hổng JWT thực chiến, mổ từng loại v�
 
 Gần như mọi lỗ hổng JWT rơi vào hai nhóm, ánh xạ trực tiếp từ [threat model](/security/jwt-threat-model/):
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  NHÓM A — GIẢ TOKEN (phá tính toàn vẹn chữ ký)                               │
-│     verifier bị lừa CHẤP NHẬN token mà attacker tự dựng:                     │
-│     alg:none, secret yếu, alg confusion, kid/jku injection, không verify     │
-│                                                                               │
-│  NHÓM B — DÙNG SAI TOKEN HỢP LỆ (logic verify thiếu)                         │
-│     chữ ký đúng nhưng verifier quên kiểm ngữ cảnh:                            │
-│     bỏ exp/nbf (sống mãi), bỏ aud/iss (nhầm chỗ), replay, claim confusion     │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+| Rủi ro | Verifier cần bảo vệ gì? |
+|---|---|
+| Chấp nhận token không đáng tin cậy | Khóa từ nguồn tin cậy, thuật toán được cấu hình và chữ ký hợp lệ. |
+| Dùng nhầm token có chữ ký hợp lệ | Issuer, audience, thời hạn, loại token và quyền phải đúng với thao tác. |
 
 > [!IMPORTANT]
 > Quy luật chung: **verify JWT không phải một bước (kiểm chữ ký) mà là nhiều cổng** — chữ ký, thuật toán, thời gian, đối tượng, người cấp. Bỏ bất kỳ cổng nào là một lỗ hổng. Bài này mổ từng lỗ hổng; pipeline verify đầy đủ ở [Token Validation — Deep Dive](/internals/token-validation-flow/), còn họ "confusion" ở [Algorithm Confusion — Deep Dive](/security/algorithm-confusion/).

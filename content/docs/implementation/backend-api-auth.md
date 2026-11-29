@@ -3,8 +3,6 @@ title: "Backend API Authentication"
 description: "Triển khai JWT đầy đủ cho REST API: kiến trúc tầng auth, đọc Bearer đúng cách, verify đủ claim (alg allowlist, iss/aud/exp/nbf), nạp khóa JWKS có cache + xoay khóa, phân biệt 401 vs 403, mô hình phân quyền RBAC/ABAC/scope, xử lý lỗi an toàn, revocation, rate limit, code chạy được cho Express + Fastify + NestJS, edge cases, anti-patterns và checklist."
 ---
 
-# Backend API Authentication
-
 ## Mục lục
 
 - [1. Verify JWT ở backend không phải một lời gọi `verify()`](#1-verify-jwt-ở-backend-không-phải-một-lời-gọi-verify)
@@ -52,21 +50,11 @@ Doc này đi theo checklist đó, và tách rõ hai tầng: **authenticate** (b�
 
 ## 2. Tổng quan: decode ≠ verify ≠ authorize
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────────╮
-│  BA TẦNG KHÁC NHAU — đừng nhầm lẫn                                        │
-│                                                                          │
-│  DECODE   →  Base64URL giải mã payload. Cho biết token "tự nhận" là gì.   │
-│              KHÔNG chứng minh gì cả. Ai cũng decode được.                 │
-│                                                                          │
-│  VERIFY   →  Kiểm chữ ký + alg allowlist + iss + aud + exp + nbf.         │
-│              Chứng minh token THẬT, do đúng IdP cấp, cho ĐÚNG service,    │
-│              còn hạn. Kết quả: "tôi tin bạn là sub=U123".                 │
-│                                                                          │
-│  AUTHORIZE→  Token thật rồi, nhưng U123 có được làm việc này không?       │
-│              Kiểm scope/role/policy. Kết quả: cho phép hay 403.           │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+| Bước | Câu hỏi cần trả lời |
+|---|---|
+| Decode | Token tự khai những gì? Kết quả chưa đáng tin. |
+| Verify | Chữ ký, thuật toán, khóa và claims có thỏa cấu hình của API không? |
+| Authorize | Danh tính đã xác thực có được phép thực hiện thao tác này không? |
 
 > [!IMPORTANT]
 > Quy tắc bất biến: **decode ≠ verify ≠ authorize**. Giải mã payload chỉ cho bạn *nội dung token tự nhận*; phải `verify` chữ ký + claim mới biết token *thật*; và verify xong vẫn phải kiểm *scope/role* mới biết được phép làm gì. Bỏ bất kỳ bước nào là một lớp lỗ hổng. Sự cố A bỏ verify chữ ký, B bỏ verify `aud`, C bỏ luôn cả verify (đọc header).
@@ -75,26 +63,19 @@ Doc này đi theo checklist đó, và tách rõ hai tầng: **authenticate** (b�
 
 ## 3. Kiến trúc tầng auth trong API
 
-```diagram
-┌──────────────────────────────────────────────────────────────┐
-│  HTTP request: Authorization: Bearer <jwt>                     │
-└───────────────┬──────────────────────────────────────────────┘
-                ▼
-   ┌─────────────────────────┐   thất bại verify
-   │ 1. authenticate          │ ───────────────▶ 401 Unauthorized
-   │   - đọc Bearer           │
-   │   - verify(jwt, JWKS, …) │
-   │   - gắn req.user         │
-   └───────────┬─────────────┘
-               ▼
-   ┌─────────────────────────┐   thiếu scope/role
-   │ 2. authorize             │ ───────────────▶ 403 Forbidden
-   │   - kiểm scope/role      │
-   └───────────┬─────────────┘
-               ▼
-   ┌─────────────────────────┐
-   │ 3. handler (business)    │ ───────────────▶ 200 + data
-   └─────────────────────────┘
+```d2 title="Request chỉ tới handler nếu qua cả xác thực và phân quyền"
+direction: down
+request: HTTP request
+authn: Có Bearer token hợp lệ? {shape: diamond}
+authz: Có quyền cho thao tác? {shape: diamond}
+invalid: 401 — Bearer challenge
+forbidden: 403 — từ chối thao tác
+handler: Chạy handler nghiệp vụ
+request -> authn
+authn -> invalid: Không
+authn -> authz: Có
+authz -> forbidden: Không
+authz -> handler: Có
 ```
 
 Tách thành các tầng giúp: (1) test từng tầng độc lập, (2) tái dùng `authenticate` cho mọi route, (3) đặt `authorize` khác nhau cho mỗi route mà không lặp logic verify. Quan trọng hơn: nó buộc bạn **suy nghĩ tách bạch** "bạn là ai" và "bạn được làm gì" — gốc rễ của việc trả đúng 401 vs 403.
@@ -231,23 +212,46 @@ Khi IdP xoay khóa (thêm key-2026 cạnh key-2025):
 
 ## 6. 401 vs 403: xác thực khác phân quyền
 
-Trộn lẫn hai mã này gây rò rỉ thông tin và khó debug.
+Một API có thể từ chối cùng một URL vì hai lý do khác nhau. Ví dụ tĩnh dưới đây dùng token giả và minh họa cách trả lỗi Bearer theo [RFC 6750 §3.1](https://www.rfc-editor.org/rfc/rfc6750#section-3.1).
 
-| | 401 Unauthorized | 403 Forbidden |
-|---|------------------|---------------|
-| Ý nghĩa | "Tôi **không biết bạn là ai**" | "Tôi biết bạn, nhưng **bạn không được phép**" |
-| Nguyên nhân | Thiếu token, token sai/hết hạn/chữ ký hỏng | Token hợp lệ nhưng thiếu scope/role |
-| Tầng phát sinh | `authenticate` | `authorize` |
-| Client nên làm | Đăng nhập lại / refresh token | Không thử lại — thật sự không có quyền |
-| `WWW-Authenticate` header | Nên có (`Bearer error="invalid_token"`) | Không áp dụng |
-
-```diagram
-Không có/token hỏng ────▶ 401  (đi refresh/login)
-Token OK + thiếu scope ──▶ 403  (đừng refresh, vô ích)
+```protocol-exchange
+title: Ba cách API từ chối GET /orders
+variants:
+  - id: missing
+    title: Thiếu thông tin xác thực
+    request: {method: GET, url: /orders}
+    response:
+      status: 401
+      statusText: Unauthorized
+      headers:
+        - {id: challenge, name: WWW-Authenticate, value: 'Bearer realm="orders"'}
+  - id: expired
+    title: Access token đã hết hạn
+    request:
+      method: GET
+      url: /orders
+      headers:
+        - {id: auth, name: Authorization, value: 'Bearer demo-expired-token'}
+    response:
+      status: 401
+      statusText: Unauthorized
+      headers:
+        - {id: challenge, name: WWW-Authenticate, value: 'Bearer realm="orders", error="invalid_token"'}
+  - id: scope
+    title: Token hợp lệ nhưng thiếu scope
+    request:
+      method: GET
+      url: /orders
+      headers:
+        - {id: auth, name: Authorization, value: 'Bearer demo-read-profile-only'}
+    response:
+      status: 403
+      statusText: Forbidden
+      headers:
+        - {id: challenge, name: WWW-Authenticate, value: 'Bearer realm="orders", error="insufficient_scope", scope="orders:read"'}
 ```
 
-> [!NOTE]
-> Phân biệt đúng giúp client cư xử đúng: gặp **401** thì thử refresh token rồi gọi lại; gặp **403** thì biết là vô vọng, không nên refresh. Trả nhầm 403 cho token hết hạn khiến client không refresh và người dùng bị "kẹt"; trả nhầm 401 cho thiếu quyền khiến client refresh vô ích rồi vẫn 401, dễ rơi vào vòng lặp. Theo RFC 6750, nên kèm `WWW-Authenticate: Bearer error="invalid_token"` cho 401 để client/biết lý do ở mức chung.
+Khi thiếu token, trả Bearer challenge, không gắn `invalid_token` vì chưa có token nào để kiểm. `invalid_token` không chỉ có nghĩa là hết hạn; không refresh lặp vô hạn khi gặp 401. Với `insufficient_scope`, gửi lại cùng quyền không giải quyết được lỗi.
 
 ---
 

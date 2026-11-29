@@ -7,7 +7,6 @@ import {
 } from 'fumadocs-ui/layouts/docs/page';
 import { notFound, redirect } from 'next/navigation';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
-import { MermaidDiagram } from '@/components/mermaid';
 import { Callout } from 'fumadocs-ui/components/callout';
 import { Card, Cards } from 'fumadocs-ui/components/card';
 import { Step, Steps } from 'fumadocs-ui/components/steps';
@@ -40,7 +39,7 @@ export default async function Page({
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
       <DocsBody>
-        <MDX components={{ ...defaultMdxComponents, MermaidDiagram, Callout, Card, Cards, Step, Steps, Tab, Tabs, Accordion, Accordions, TypeTable, D2Diagram, D2InteractiveDiagram, CodeWalkthrough, CodeDiff, ProtocolExchange, TerminalSession, SpanWaterfall }} />
+        <MDX components={{ ...defaultMdxComponents, Callout, Card, Cards, Step, Steps, Tab, Tabs, Accordion, Accordions, TypeTable, D2Diagram, D2InteractiveDiagram, CodeWalkthrough, CodeDiff, ProtocolExchange, TerminalSession, SpanWaterfall }} />
       </DocsBody>
     </DocsPage>
   );

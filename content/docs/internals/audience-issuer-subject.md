@@ -338,21 +338,18 @@ Khi `aud = [blog, wallet]`, token lộ → kẻ tấn công dùng được cho c
 
 Khi user cần gọi service có `aud` khác, **không sửa token** — dùng **token exchange** (RFC 8693) để lấy token mới có `aud` đúng:
 
-```mermaid
-sequenceDiagram
-    participant C as Client (aud=blog)
-    participant A as Auth Server
-    participant W as Wallet Service
-    C->>A: POST /token (grant_type=token-exchange)
-    Note over C,A: subject_token = blog-token,<br/>requested_audience = wallet
-    A->>A: Check user có quyền gọi wallet không?
-    alt có quyền
-        A-->>C: access_token mới (aud=wallet)
-    else không
-        A-->>C: 403 Forbidden
-    end
-    C->>W: Gọi API với token aud=wallet
-    W-->>C: Response
+```d2 title="Đổi audience khi được phép, không sửa token nguồn"
+direction: right
+client: Client có token cho Blog
+auth: Auth Server xác minh token nguồn
+policy: Được cấp quyền vào Wallet? {shape: diamond}
+new: Access token mới có aud Wallet
+wallet: Wallet verify token và kiểm quyền
+reject: Yêu cầu đổi token bị từ chối
+client -> auth -> policy
+policy -> new: Có
+new -> wallet: Client gọi Wallet
+policy -> reject: Không
 ```
 
 Chi tiết: [oauth2-oidc-integration](/implementation/oauth2-oidc-integration/).

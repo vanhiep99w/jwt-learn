@@ -179,18 +179,23 @@ SCALE JWT RA NHIỀU SERVER:
    → không cần store chia sẻ; chỉ cần phân phối khoá/khoá-công-khai.
 ```
 
-```mermaid
-flowchart LR
-    C[Client] --> LB[Load Balancer]
-    LB --> A[Server A]
-    LB --> B[Server B]
-    LB --> D[Server C]
-    A -. session cần .-> S[(Shared Store)]
-    B -. session cần .-> S
-    D -. session cần .-> S
-    A -. JWT chỉ cần .-> K[Khoá verify cục bộ]
-    B -. JWT chỉ cần .-> K
-    D -. JWT chỉ cần .-> K
+```d2 title="Ba instance dùng chung session store hoặc có khóa verify cục bộ"
+direction: right
+client: Client
+lb: Load Balancer
+instances: Backend instances {
+  a: Server A
+  b: Server B
+  c: Server C
+}
+sessions: Shared session store {shape: cylinder}
+client -> lb
+lb -> instances.a
+lb -> instances.b
+lb -> instances.c
+instances -> sessions: Với session ID, cần tra store chung
+keys: Khóa verify cục bộ của từng instance
+instances -> keys: Với JWT, verify tại instance nhận request
 ```
 
 > [!IMPORTANT]
@@ -246,17 +251,16 @@ JWT — thu hồi = khó:
 
 ## 9. Cây quyết định: chọn cái nào
 
-```mermaid
-flowchart TD
-    Q1{Cần thu hồi / đăng xuất<br/>TỨC THÌ là yêu cầu cứng?}
-    Q1 -->|Có, và hệ đơn giản| S[Dùng SESSION]
-    Q1 -->|Không / chấp nhận TTL ngắn| Q2
-    Q2{Nhiều instance / microservices /<br/>federation / SSO?}
-    Q2 -->|Có| J[Dùng JWT]
-    Q2 -->|Không, một backend| Q3
-    Q3{Đã có sẵn session store<br/>và đội quen session?}
-    Q3 -->|Có| S
-    Q3 -->|Không, muốn stateless| J
+```d2 title="Chọn session hay access JWT theo cách kiểm và thu hồi"
+direction: down
+revoke: Cần thu hồi ngay? {shape: diamond}
+session: Ưu tiên session có store
+verify: Cần nhiều dịch vụ verify độc lập? {shape: diamond}
+jwt: Cân nhắc access JWT với TTL ngắn
+revoke -> session: Có
+revoke -> verify: Không
+verify -> jwt: Có
+verify -> session: Không, một backend là đủ
 ```
 
 ```

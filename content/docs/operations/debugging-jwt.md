@@ -3,8 +3,6 @@ title: "Debugging JWT"
 description: "Hướng dẫn chi tiết đọc, decode, verify và troubleshoot JWT: giải phẫu token bằng tay, decode≠verify, cây quyết định 401, bảng mã lỗi của jose/jsonwebtoken/PyJWT, một ca điều tra 401 từ đầu đến cuối, debug JWKS/kid/clock skew, recipe curl/CLI, và an toàn không làm lộ token."
 ---
 
-# Debugging JWT
-
 ## Mục lục
 
 - [Tổng quan](#tổng-quan)
@@ -85,40 +83,34 @@ Vì header và payload chỉ là Base64URL, <b>bất kỳ ai chặn được tok
 
 ### 1.2 Decode bằng CLI (offline, an toàn)
 
-Khi không có internet — hoặc không muốn paste token thật lên web — decode ngay trên máy. Vấn đề duy nhất là chuyển Base64URL về Base64 chuẩn và bù padding:
+Đọc header và payload ngay trên máy thay vì gửi token lên một dịch vụ web. Lệnh dưới đây chạy bằng Node.js với **token minh họa có chữ ký giả**; nó không verify chữ ký hoặc claims. Output được ghi từ chính lệnh này.
 
-```bash
-# Hàm decode 1 đoạn Base64URL: chuyển -_ về +/ rồi bù '=' cho đủ bội số 4
-b64url() { local s="${1//-/+}"; s="${s//_//}"; printf '%s' "$s" | base64 -d 2>/dev/null; }
-
-TOKEN="eyJhbGciOiJSUzI1NiIsImtpZCI6ImtleS0yMDI0In0.eyJzdWIiOiJ1MTIzIn0.NHVh..."
-
-# Header (đoạn 1) — xem alg + kid
-b64url "$(echo "$TOKEN" | cut -d. -f1)" | jq .
-
-# Payload (đoạn 2) — xem claim
-b64url "$(echo "$TOKEN" | cut -d. -f2)" | jq .
+```terminal-session
+title: Đọc header và payload JWS bằng Node.js
+context:
+  kind: local
+  label: Máy local có Node.js
+steps:
+  - id: decode
+    command: |-
+      node -e 'const [h, p] = process.argv[1].split("."); for (const part of [h, p]) console.log(JSON.stringify(JSON.parse(Buffer.from(part, "base64url")), null, 2));' "eyJhbGciOiJSUzI1NiIsImtpZCI6ImRlbW8ta2V5IiwidHlwIjoiSldUIn0.eyJzdWIiOiJkZW1vLXVzZXIiLCJhdWQiOiJhcGkub3JkZXJzIiwiZXhwIjoxNzUwMDAwOTAwfQ.demo-signature"
+    outputs:
+      - stream: stdout
+        text: |-
+          {
+            "alg": "RS256",
+            "kid": "demo-key",
+            "typ": "JWT"
+          }
+          {
+            "sub": "demo-user",
+            "aud": "api.orders",
+            "exp": 1750000900
+          }
+    exitCode: 0
 ```
 
-```text
-# Header decode ra:
-{ "alg": "RS256", "kid": "key-2024", "typ": "JWT" }
-
-# Payload decode ra:
-{ "sub": "u123", "aud": "api.orders", "iss": "https://auth.example.com",
-  "iat": 1750000000, "exp": 1750000900, "jti": "a1b2c3" }
-```
-
-> [!TIP]
-> Nếu `base64 -d` báo "invalid input", gần như luôn là **thiếu padding**. Base64 chuẩn cần độ dài bội số 4; Base64URL của JWT đã bỏ `=`. Cách chắc ăn nhất là dùng thư viện (`jq -R 'gsub("-";"+")...'` hoặc một dòng Node/Python) thay vì `base64` thuần — chúng tự xử lý padding.
-
-Một liner bằng Node (xử lý padding chuẩn xác, không lệ thuộc `base64`):
-
-```bash
-node -e 'const p=process.argv[1].split(".");
-for (const [i,n] of [[0,"HEADER"],[1,"PAYLOAD"]])
-  console.log(n, JSON.parse(Buffer.from(p[i],"base64url")));' "$TOKEN"
-```
+Trong ví dụ này, `aud` cho biết API đích được khai báo là `api.orders`. Giá trị đó vẫn chưa đáng tin cho đến khi API xác minh token.
 
 ### 1.3 Đọc claim thời gian: iat, exp, nbf
 
@@ -196,21 +188,31 @@ const { payload } = await jwtVerify(token, key, {
 
 Khi server trả `401`, đi theo cây sau để khoanh đúng tầng lỗi thay vì sửa mò:
 
-```mermaid
-flowchart TD
-    A[Server trả 401] --> B{Split ra<br/>đúng 3 phần?}
-    B -->|Không| B1[TẦNG ĐỊNH DẠNG:<br/>token bị cắt/thiếu/còn dính 'Bearer ']
-    B -->|Có| C{alg trong header<br/>∈ allowlist?}
-    C -->|Không| C1[TẦNG THUẬT TOÁN:<br/>alg:none / HS↔RS confusion / alg lạ]
-    C -->|Có| D{Verify chữ ký<br/>bằng đúng key/kid?}
-    D -->|Thất bại| D1[TẦNG KHÓA:<br/>kid không có trong JWKS,<br/>secret lệch, hoặc token bị sửa]
-    D -->|OK| E{exp còn hạn?<br/>nbf đã tới?}
-    E -->|Hết hạn/chưa hiệu lực| E1[TẦNG THỜI GIAN:<br/>exp quá khứ hoặc clock skew]
-    E -->|OK| F{iss và aud<br/>khớp cấu hình?}
-    F -->|Không| F1[TẦNG CLAIM:<br/>token của issuer/service khác]
-    F -->|OK| G{Token đã<br/>bị revoke?}
-    G -->|Có| G1[TẦNG THU HỒI:<br/>denylist / trước tokensValidAfter]
-    G -->|Không| H[Token HỢP LỆ →<br/>lỗi nằm ở tầng AUTHORIZATION<br/>scope/role, không phải JWT]
+```d2 title="Khoanh vùng lỗi 401 theo kết quả verifier"
+direction: down
+missing: 401 từ API
+shapeok: Có token và đúng định dạng? {shape: diamond}
+keyok: Alg, khóa và chữ ký hợp lệ? {shape: diamond}
+timeok: exp và nbf hợp lệ? {shape: diamond}
+claimok: iss và aud đúng cấu hình? {shape: diamond}
+active: Token còn hiệu lực theo policy? {shape: diamond}
+transport: Kiểm header và đường truyền
+crypto: Kiểm config thuật toán, kid và cache JWKS
+clock: Kiểm thời gian và độ lệch đồng hồ
+profile: Kiểm issuer và API đích
+revoke: Kiểm nguồn trạng thái thu hồi
+other: Xem log verifier; lỗi thiếu scope thường là 403
+missing -> shapeok
+shapeok -> transport: Không
+shapeok -> keyok: Có
+keyok -> crypto: Không
+keyok -> timeok: Có
+timeok -> clock: Không
+timeok -> claimok: Có
+claimok -> profile: Không
+claimok -> active: Có
+active -> revoke: Không
+active -> other: Có
 ```
 
 > [!NOTE]

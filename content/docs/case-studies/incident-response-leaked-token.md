@@ -3,15 +3,13 @@ title: "Case Study: Incident Response — Lộ Token và Signing Key"
 description: "Runbook ứng phó sự cố SEV-1 khi JWT hoặc signing key bị lộ — timeline T+0 đến T+24h, hai kịch bản (signing key leak vs access token leak), response playbook 5 bước, revoke denylist jti, rotate JWKS, force re-login, pre-incident checklist, ADRs và cheat sheet."
 ---
 
-# Case Study: Incident Response — Lộ Token và Signing Key
-
 ## Mục lục
 
 - [1. Bối cảnh: 2 giờ sáng, GitHub bot báo signing key trong commit](#1-bối-cảnh-2-giờ-sáng-github-bot-báo-signing-key-trong-commit)
 - [2. Hai loại leak — hai cách xử khác nhau](#2-hai-loại-leak--hai-cách-xử-khác-nhau)
 - [3. Timeline sự cố — từ T+0 đến T+24h](#3-timeline-sự-cố--từ-t0-đến-t24h)
 - [4. Response playbook — 5 bước](#4-response-playbook--5-bước)
-  - [4.1. Bước 1 — Contain: dừngchảy máu ngay](#41-bước-1--contain-dừngliệu-ngay)
+  - [4.1. Bước 1 — Contain: dừngchảy máu ngay](#41-bước-1--contain-dừngchảy-máu-ngay)
   - [4.2. Bước 2 — Rotate: cấp key/token mới](#42-bước-2--rotate-cấp-keytoken-mới)
   - [4.3. Bước 3 — Blast radius: ai đã lợi dụng?](#43-bước-3--blast-radius-ai-đã-lợi-dụng)
   - [4.4. Bước 4 — Communicate: thông báo user và stakeholder](#44-bước-4--communicate-thông-báo-user-và-stakeholder)
@@ -168,17 +166,14 @@ Chi tiết từng mốc:
 
 Năm bước dưới đây áp dụng cho **cả hai** kịch bản (key leak và token leak) — chỉ khác chi tiết thực thi. Học thuộc trình tự: **Contain → Rotate → Blast radius → Communicate → Post-mortem**.
 
-```mermaid
-flowchart LR
-    A["1. CONTAIN<br/>dừngchảy máu"] --> B["2. ROTATE<br/>key/token mới"]
-    B --> C["3. BLAST RADIUS<br/>ai bị ảnh hưởng?"]
-    C --> D["4. COMMUNICATE<br/>thông báo"]
-    D --> E["5. POST-MORTEM<br/>fix permanent"]
-    style A fill:#fde2e2,stroke:#c00
-    style B fill:#fff4e2,stroke:#c80
-    style C fill:#fff8e2,stroke:#cc0
-    style D fill:#e2f5e2,stroke:#0a0
-    style E fill:#e2eaf5,stroke:#00a
+```d2 title="Năm bước ứng phó sự cố token"
+direction: right
+contain: Cô lập sự cố
+rotate: Xoay token hoặc khóa bị ảnh hưởng
+assess: Khoanh vùng ảnh hưởng
+notify: Thông báo theo quy trình
+learn: Hậu kiểm và khắc phục
+contain -> rotate -> assess -> notify -> learn
 ```
 
 ### 4.1. Bước 1 — Contain: dừngchảy máu ngay

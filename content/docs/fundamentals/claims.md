@@ -50,21 +50,11 @@ Vì sao tên claim chuẩn lại cụt lủn (`sub`, `aud`, `exp`) chứ không 
 
 RFC 7519 chia claim làm ba nhóm theo mức độ "ai định nghĩa tên":
 
-```
-┌─────────────────┬──────────────────────────────────────────────────────────┐
-│ REGISTERED      │ tên ĐÃ ĐĂNG KÝ trong IANA, có ngữ nghĩa chuẩn.           │
-│ (chuẩn)         │ iss, sub, aud, exp, nbf, iat, jti — 7 cái phổ biến.      │
-│                 │ → thư viện JWT hiểu & verify tự động (exp, nbf, aud...). │
-├─────────────────┼──────────────────────────────────────────────────────────┤
-│ PUBLIC          │tên do bạn đặt nhưng ĐĂNG KÝ/đặt theo namespace chống đụng│
-│ (công khai)     │ vd "https://myapp.com/role" hoặc tên trong IANA registry.│
-│                 │ → dùng khi token được CHIA SẺ giữa nhiều bên.            │
-├─────────────────┼──────────────────────────────────────────────────────────┤
-│ PRIVATE         │ tên TỰ ĐẶT, chỉ có ý nghĩa giữa các bên đã thống nhất.   │
-│ (riêng tư)      │ vd "role", "tenant_id", "plan" — nội bộ hệ của bạn.      │
-│                 │ → rủi ro: trùng tên với bên khác nếu token đi ra ngoài.  │
-└─────────────────┴──────────────────────────────────────────────────────────┘
-```
+| Nhóm | Ai định nghĩa tên? | Ví dụ |
+|---|---|---|
+| Registered | Đã đăng ký với IANA và có nghĩa chuẩn. Bên verify vẫn phải cấu hình claim nào bắt buộc. | `iss`, `sub`, `aud`, `exp` |
+| Public | Tên do ứng dụng định nghĩa, dùng namespace chống trùng hoặc đăng ký với IANA. | `https://shop.example.invalid/role` |
+| Private | Tên do các bên tự thỏa thuận; không bảo đảm tránh trùng tên ngoài phạm vi đó. | `tenant_id`, `plan` |
 
 ```
 VÍ DỤ MỘT PAYLOAD CÓ CẢ BA LOẠI:

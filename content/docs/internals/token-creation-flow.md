@@ -3,8 +3,6 @@ title: "Luồng Tạo JWT — Từ JSON Đến Chuỗi Token"
 description: "Mổ xẻ đường ống cơ khí bên trong hàm sign(): từ JSON claims, dựng header, base64url encode, nối bằng dấu chấm, ký bằng HMAC/RSA, đến compact serialization ra chuỗi eyJ... Văn phong đời thường, ẩn dụ nhà máy đóng gói, kèm tính tay từng byte và code Node.js thuần."
 ---
 
-# Luồng Tạo JWT — Từ JSON Đến Chuỗi Token
-
 ## Mục lục
 
 - [Câu chuyện mở đầu: cái gì chạy bên trong `sign()`?](#1-câu-chuyện-mở-đầu-cái-gì-chạy-bên-trong-sign)
@@ -36,19 +34,10 @@ Một dòng. Ra một chuỗi dài. Bạn *dùng* nó mỗi ngày nhưng có bao
 
 Đó không phải ma thuật, cũng không phải mã hoá. Đó là một **băng chuyền 7 trạm** — hệt như một nhà máy đóng gói: nguyên liệu (JSON) đi vào, qua từng trạm (serialize → encode → nối → ký → ghép), ra thành phẩm (chuỗi token) ở cuối. Không trạm nào biến đổi dữ liệu theo cách khó hiểu — mỗi bước chỉ làm **đúng một việc cơ bản**, và ghép 7 việc lại thì ra token.
 
-```diagram
-   Nguyên liệu                          Thành phẩm
-   ┌──────────────┐                     ┌──────────────────────────────┐
-   │ { sub: "123" │  ──băng chuyền──▶   │ eyJhbG...J9.eyJzdWIi...J9    │
-   │ role: "user" │      7 trạm         │ .kq3F...kM                   │
-   │ }            │                     │                              │
-   │ + SECRET     │                     │ (chuỗi token sẵn sàng gửi)   │
-   │ + alg: HS256 │                     └──────────────────────────────┘
-   └──────────────┘
-```
+Hàm `sign()` nhận claims, khóa ký và thuật toán. Đầu ra của ví dụ này là JWT dạng JWS Compact: hai phần dữ liệu có thể đọc và một phần chữ ký để kiểm tra tính toàn vẹn.
 
 > [!IMPORTANT]
-> Hiểu băng chuyền này mang lại cho bạn hai thứ: (1) **debug được token hỏng** — biết từng trạm, biết chỗ nào hay hỏng để tìm ngay; (2) **hiểu vì sao token không phải mã hoá** — payload đi qua băng chuyền mà không có trạm nào "giấu" nội dung, chỉ có trạm cuối là *đóng dấu* chống sửa. Ai nói "JWT mã hoá dữ liệu" là chưa nhìn từng trạm.
+> Hiểu băng chuyền này mang lại cho bạn hai thứ: (1) **debug được token hỏng** — biết từng trạm, biết chỗ nào hay hỏng để tìm ngay; (2) **hiểu vì sao token không phải mã hoá** — payload JWS đi qua băng chuyền mà không có trạm nào "giấu" nội dung, chỉ có trạm cuối là *đóng dấu* chống sửa. Ai nói "JWT mã hoá dữ liệu" là chưa nhìn từng trạm.
 
 Trong doc này, ta đi theo nguyên liệu từ trạm đầu vào tới trạm cuối, tính tay ra token thật. Đây là **lăng kính cơ khí** — muốn hiểu *tại sao cấp cho ai, TTL bao lâu* hãy đọc [issuing-token](/lifecycle/issuing-token/), muốn hiểu *bên trong thuật toán ký* hãy đọc [signature-deep-dive](/internals/signature-deep-dive/).
 
@@ -58,50 +47,16 @@ Trong doc này, ta đi theo nguyên liệu từ trạm đầu vào tới trạm 
 
 Toàn bộ đường ống tạo token, nhìn từ trên xuống:
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────────╮
-│                  BĂNG CHUYỀN TẠO JWT — 7 TRẠM                            │
-│                                                                          │
-│  Nguyên liệu vào:                                                        │
-│     claims (JSON)  +  key (secret/private)  +  options (alg, kid)        │
-│              │                                                           │
-│              ▼                                                           │
-│  ┌─ Trạm 1: NHẬP LIỆU ───────────────────────────────────────────────┐   │
-│  │  Thu thập claims, key, alg. Validate đầu vào không thiếu gì.      │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 2: DỰNG HEADER ─────────────────────────────────────────────┐   │
-│  │  Tạo JSON { "alg": ..., "typ": "JWT", "kid": ... }                │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 3: SERIALIZE JSON ──────────────────────────────────────────┐   │
-│  │  header_obj → chuỗi JSON chuẩn, payload → chuỗi JSON chuẩn        │   │
-│  │  (KHÔNG có khoảng trắng thừa, key theo thứ tự cố định)            │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 4: BASE64URL ENCODE ────────────────────────────────────────┐   │
-│  │  header_json → b64header                                          │   │
-│  │  payload_json → b64payload                                        │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 5: NỐI SIGNING INPUT ───────────────────────────────────────┐   │
-│  │  signingInput = b64header + "." + b64payload                      │   │
-│  │  → đây là phần đưa vào máy ký                                     │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 6: KÝ ──────────────────────────────────────────────────────┐   │
-│  │  signature = SIGN(key, signingInput)                              │   │
-│  │  (HMAC / RSA-PKCS1 / ECDSA — tùy alg)                             │   │
-│  │  → b64signature = base64url(signature)                            │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│  ┌─ Trạm 7: GHÉP CHUỖI CUỐI ─────────────────────────────────────────┐   │
-│  │  token = signingInput + "." + b64signature                        │   │
-│  │  → "eyJ...J9.eyJ...J9.kq3..."                                     │   │
-│  └────────────────────────────────────┬──────────────────────────────┘   │
-│                                       ▼                                  │
-│                              ✅ TOKEN HOÀN CHỈNH                         │
-╰──────────────────────────────────────────────────────────────────────────╯
+```d2 title="Tạo JWT ký: chuẩn bị dữ liệu, ký và ghép chuỗi"
+direction: down
+input: 1. Chọn claims, khóa và thuật toán
+header: 2. Dựng protected header (alg, kid và typ theo policy)
+serialize: 3. Serialize header và payload thành bytes UTF-8
+encode: 4. Base64URL hai phần JSON, không padding
+join: "5. Signing input: header.payload"
+sign: 6. Ký hoặc tính MAC, rồi Base64URL kết quả
+compact: "7. Ghép: header.payload.signature"
+input -> header -> serialize -> encode -> join -> sign -> compact
 ```
 
 Bảy trạm, đúng bảy việc. Đi từng trạm.
@@ -193,37 +148,18 @@ Khi issuer **xoay vòng key** (key rotation — đổi key theo quý/năm), cùn
 
 ## 5. Trạm 3: Serialize JSON — quy tắc không gian trắng
 
-Đây là trạm **dễ bị bỏ qua nhất** nhưng lại là nguồn gốc của nhiều bug verify ngầm. Trạm này biến JSON object thành **chuỗi JSON** — và quy tắc định hình chữ ký là: **không khoảng trắng thừa**.
+Ở bước này, issuer chuyển đối tượng JSON thành bytes UTF-8. Hai cách viết dưới đây cùng biểu diễn một header, nhưng tạo ra hai signing input khác nhau sau khi Base64URL.
 
 ### 5.1. JSON object ≠ chuỗi JSON
 
-Trong code, JSON object là cấu trúc dữ liệu (tree). Nhưng để ký, ta cần **chuỗi byte**. Quá trình serialize (đối tượng → chuỗi) có nhiều cách viết:
-
-```diagram
-   JSON object:        { alg: "HS256", typ: "JWT" }
-
-   Serialize cách A (compact):   {"alg":"HS256","typ":"JWT"}        ← JWT dùng cái này
-   Serialize cách B (đẹp):       { "alg": "HS256", "typ": "JWT" }   ← có khoảng trắng
-   Serialize cách C (sort key):  {"alg":"HS256","typ":"JWT"}        ← key sorted alphabetically
+```text
+{"alg":"HS256","typ":"JWT"}
+{ "typ": "JWT", "alg": "HS256" }
 ```
-
-Ba chuỗi này **đều hợp lệ về mặt JSON**, nhưng là **ba chuỗi byte khác nhau**. Mà chữ ký tính trên byte → ba chuỗi ra **ba chữ ký khác nhau**.
 
 ### 5.2. Quy tắc chuẩn JWT
 
-RFC 7519 yêu cầu JWT serialize JSON theo quy tắc:
-
-- **Không khoảng trắng** giữa key, giá trị, dấu phẩy, dấu hai chấm
-- Chuỗi JSON rút gọn (compact): `{"alg":"HS256","typ":"JWT"}`
-- Một số thư viện thêm quy tắc **sort key theo alphabet** để deterministic
-
-```diagram
-   ✅ ĐÚNG (JWT):    {"alg":"HS256","typ":"JWT"}
-                    └ không có dấu cách nào
-
-   ❌ SAI:           { "alg": "HS256", "typ": "JWT" }
-                    └ có dấu cách → chuỗi khác → chữ ký khác
-```
+[RFC 7519 §7.1](https://www.rfc-editor.org/rfc/rfc7519#section-7.1) không yêu cầu chuẩn hóa JSON, sắp xếp key hay loại bỏ khoảng trắng bên trong JSON. Serializer thường tạo JSON gọn để giảm kích thước, nhưng cả hai cách viết đều hợp lệ nếu issuer ký đúng signing input tương ứng.
 
 <Callout type="warn" title="Verifier không re-serialize JSON">
 Đây là hệ quả quan trọng nhất: khi verify, server **không tự parse rồi serialize lại JSON** rồi tính chữ ký. Nó dùng **chính xác chuỗi byte** nhận được từ token. Vì nếu re-serialize, có thể ra chuỗi khác (thêm dấu cách, khác thứ tự key) → chữ ký lệch dù token gốc hoàn toàn hợp lệ. Nguyên tắc: **ký trên byte gốc, verify trên byte gốc**.
@@ -607,12 +543,7 @@ SAI:  jwt.sign(payload, secret, { algorithm: 'none' })
 
 ### 12.3. ❌ Serialize JSON có khoảng trắng
 
-```text
-SAI:  JSON.stringify(payload, null, 2)   ← đẹp nhưng ra chuỗi khác
-      → chữ ký lệch, verifier (dùng thư viện) reject
-
-ĐÚNG: JSON.stringify(payload)            ← compact, không dấu cách
-```
+Khoảng trắng trong JSON chưa encode **không phải** lỗi. Điều sai là sửa cách serialize sau khi ký, hoặc chèn khoảng trắng vào chuỗi compact đang truyền đi. Token đã ký phải giữ nguyên các phần Base64URL.
 
 ### 12.4. ❌ Không đặt `kid` khi có nhiều key
 
@@ -647,29 +578,14 @@ SAI:  access token exp = 30 ngày
 
 **Luồng tạo JWT = băng chuyền 7 trạm:**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│              JWT CREATION CHEAT SHEET — 7 TRẠM                     │
-│                                                                    │
-│  1. NHẬP LIỆU:    thu thập claims + key + options (alg, kid)       │
-│  2. DỰNG HEADER:  { "alg":..., "typ":"JWT", "kid":... }            │
-│  3. SERIALIZE:    JSON compact — KHÔNG khoảng trắng                │
-│  4. BASE64URL:    b64(header), b64(payload) — URL-safe             │
-│  5. NỐI:          signingInput = b64header + "." + b64payload      │
-│  6. KÝ:           signature = SIGN(key, signingInput)              │
-│                  → b64(signature)                                  │
-│  7. GHÉP:         token = signingInput + "." + b64(signature)      │
-│                                                                    │
-│  Kết quả: "eyJ...J9.eyJ...J9.kq3..."                               │
-╰────────────────────────────────────────────────────────────────────╯
-```
+Xem lại [sơ đồ bảy bước](#2-nhà-máy-tạo-token--7-trạm-trên-một-băng-chuyền), rồi dùng bảng dưới đây để tìm bước cần kiểm tra.
 
 **3 nguyên tắc cốt lõi:**
 
 | # | Nguyên tắc | Vì sao |
 |---|-----------|--------|
 | 1 | **Ký trên base64url, không phải JSON gốc** | Hai bên cùng thao tác trên một dạng byte → không lo re-serialize |
-| 2 | **JSON serialize compact, không khoảng trắng** | Sai 1 dấu cách → chuỗi khác → chữ ký khác |
+| 2 | **Giữ nguyên bytes đã dùng để ký** | Hai cách serialize có thể cho signing input khác nhau |
 | 3 | **Signature không mã hoá, chỉ đóng dấu** | Payload vẫn ai cũng đọc; muốn giấu phải dùng JWE |
 
 **Bảng tra nhanh từng trạm:**
@@ -678,7 +594,7 @@ SAI:  access token exp = 30 ngày
 |------|------|----------------|----------------|
 | 1 | Nhập liệu | (thu thập) → claims+key+alg | Thiếu key, alg không rõ |
 | 2 | Dựng header | options → header JSON | Quên `kid` khi nhiều key |
-| 3 | Serialize | JSON obj → chuỗi | Thêm dấu cách |
+| 3 | Serialize | JSON object → bytes UTF-8 | Dùng encoding khác UTF-8 |
 | 4 | Base64URL | JSON → b64 | Dùng base64 thường (có `+/=`) |
 | 5 | Nối signing input | b64h + "." + b64p | Quên dấu chấm |
 | 6 | Ký | SIGN(key, input) → sig | Dùng thuật toán sai/none |

@@ -3,8 +3,6 @@ title: "JWT Security Best Practices — Deep Dive"
 description: "Checklist tổng hợp bảo mật JWT toàn vòng đời, tổ chức theo nguyên tắc (least privilege, defense-in-depth, secure-by-default, fail-closed) và theo từng giai đoạn (chọn thuật toán → cấp → truyền → lưu → verify → thu hồi → vận hành). Mỗi mục giải thích VÌ SAO + cách kiểm, kèm cấu hình mẫu an toàn, ma trận sai-lầm↔khắc-phục, checklist review PR và phân tầng ưu tiên theo mức nhạy cảm hệ thống."
 ---
 
-# JWT Security Best Practices — Deep Dive
-
 ## Mục lục
 
 - [1. Bốn nguyên tắc nền tảng](#1-bốn-nguyên-tắc-nền-tảng)
@@ -28,25 +26,12 @@ description: "Checklist tổng hợp bảo mật JWT toàn vòng đời, tổ ch
 
 Mọi mục cụ thể bên dưới đều là hệ quả của bốn nguyên tắc. Hiểu nguyên tắc thì suy ra được best practice cho cả tình huống chưa liệt kê.
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  ① LEAST PRIVILEGE (đặc quyền tối thiểu)                                   │
-│     token mang đúng-đủ quyền & sống đúng-đủ lâu cho việc cần. Không hơn.    │
-│     → scope hẹp, TTL ngắn, aud đúng dịch vụ, claims tối thiểu.              │
-│                                                                             │
-│  ② DEFENSE IN DEPTH (phòng thủ nhiều lớp)                                  │
-│     không một biện pháp nào là tường thành duy nhất. Lớp này thủng còn lớp │
-│     kia. → TLS + chữ ký + verify đủ cổng + storage đúng + revoke + giám sát.│
-│                                                                             │
-│  ③ SECURE BY DEFAULT (an toàn mặc định)                                    │
-│     cấu hình mặc định phải an toàn; muốn nới lỏng phải CHỦ ĐỘNG & có lý do. │
-│     → allowlist alg, cookie đủ cờ, từ chối token thiếu exp...               │
-│                                                                             │
-│  ④ FAIL CLOSED (lỗi thì từ chối)                                          │
-│     nghi ngờ/không chắc → TỪ CHỐI, không "cho qua cho chắc chạy".           │
-│     → verify lỗi/khóa không lấy được/claim lạ → 401, không fallback "cho qua"│
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Nguyên tắc | Áp dụng vào JWT |
+|---|---|
+| Least privilege | Cấp scope, audience và TTL vừa đủ cho tác vụ. Không đưa thêm dữ liệu nhạy cảm vào claims. |
+| Defense in depth | Dùng TLS, verify chữ ký và claims, kiểm quyền, bảo vệ nơi lưu và giám sát sự cố. |
+| Secure by default | Cố định allowlist thuật toán, yêu cầu claims theo profile, bảo vệ cookie phiên nếu dùng. |
+| Fail closed | Nếu không xác minh được token, không chạy handler được bảo vệ. Phân biệt lỗi token với sự cố hạ tầng khi trả mã HTTP. |
 
 > [!IMPORTANT]
 > Khi gặp một quyết định bảo mật không có trong checklist, hỏi bốn câu: *quyền này có tối thiểu chưa? có lớp phòng thủ nào khác đỡ không? mặc định đã an toàn chưa? lỗi thì có fail-closed không?* — đây là cách suy luận mọi best practice thay vì học thuộc danh sách. Bài này tổng hợp toàn bộ chuỗi Security ([Threat Model](/security/jwt-threat-model/), [Common Vulnerabilities](/security/common-vulnerabilities/), [Algorithm Confusion](/security/algorithm-confusion/), [XSS/CSRF](/security/xss-csrf-token-theft/), [Secure Storage](/security/secure-storage/)).

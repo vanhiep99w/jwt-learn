@@ -3,14 +3,12 @@ title: "Case Study: Service-to-Service — Order → Payment → Ledger"
 description: "Ca thiết kế end-to-end: authenticate giữa ba service nội bộ như thế nào? So sánh ba pattern — forward user token (OBO), client_credentials (service identity), token exchange (RFC 8693) — rồi quyết định chặng nào dùng pattern nào, kèm sequence diagram, mTLS + JWT, aud/iss nghiêm ngặt, ADRs, anti-patterns và cheat sheet."
 ---
 
-# Case Study: Service-to-Service — Order → Payment → Ledger
-
 ## Mục lục
 
 - [1. Bối cảnh: ba service, câu hỏi "ai gọi ai, thay mặt ai?"](#1-bối-cảnh-ba-service-câu-hỏi-ai-gọi-ai-thay-mặt-ai)
 - [2. Yêu cầu hệ thống](#2-yêu-cầu-hệ-thống)
 - [3. Ba cách authenticate giữa service](#3-ba-cách-authenticate-giữa-service)
-- [4. Quyết định: pattern nào cho chặng nào](#4-quyết-dịnh-pattern-nào-cho-chặng-nào)
+- [4. Quyết định: pattern nào cho chặng nào](#4-quyết-định-pattern-nào-cho-chặng-nào)
 - [5. Luồng end-to-end — sequence diagram](#5-luồng-end-to-end--sequence-diagram)
 - [6. mTLS + JWT — hai lớp danh tính](#6-mtls--jwt--hai-lớp-danh-tính)
 - [7. aud và iss nghiêm ngặt giữa services](#7-aud-và-iss-nghiêm-ngặt-giữa-services)
@@ -205,36 +203,31 @@ Pattern A (forward JWT) có thể chấm cao hơn về đơn giản, nhưng vớ
 
 Sơ đồ một lượt đặt hàng đi qua ba service, kết hợp cả ba pattern ở đúng chặng:
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant G as Gateway
-    participant O as Order Service
-    participant Z as Auth Server
-    participant P as Payment Service
-    participant L as Ledger Service
-
-    U->>G: POST /orders (Bearer user JWT)
-    Note over G: verify chữ ký, iss, aud=order-svc
-    G->>O: forward user JWT (mTLS)
-    Note over O: re-verify JWT, đọc sub=U123
-
-    Note over O,Z: Chặng 2: TOKEN EXCHANGE (thay mặt user)
-    O->>Z: POST /token (grant_type=token-exchange, subject_token=user JWT, audience=payment-svc)
-    Z->>Z: verify user JWT, thu hẹp scope, đặt act=order-svc
-    Z-->>O: downstream token (sub=U123, aud=payment-svc, act=order-svc)
-    O->>P: POST /charge (downstream token, mTLS)
-    Note over P: verify aud=payment-svc, thấy act=order-svc
-
-    Note over P,Z: Chặng 3: CLIENT_CREDENTIALS (việc hệ thống)
-    P->>Z: POST /token (grant_type=client_credentials, scope=ledger:write)
-    Z-->>P: service token (sub=payment-svc, aud=ledger-svc)
-    P->>L: POST /entry (service token, mTLS)
-    Note over L: verify aud=ledger-svc, scope=ledger:write
-    L-->>P: 201 entry created
-    P-->>O: 200 charge OK
-    O-->>G: 201 order created
-    G-->>U: 201
+```d2 title="Ba danh tính trong luồng đặt hàng"
+shape: sequence_diagram
+user: "Client"
+gateway: "Gateway"
+order: "Order Service"
+issuer: "Auth Server"
+payment: "Payment Service"
+ledger: "Ledger Service"
+user -> gateway: "POST /orders — Bearer user token"
+gateway."Kiểm chữ ký, issuer và audience"
+gateway -> order: "Forward token qua mTLS"
+order."Verify token dành cho Order"
+order -> issuer: "Token exchange — yêu cầu audience Payment"
+issuer."Kiểm token nguồn và thu hẹp scope"
+issuer -> order: "Token của user; actor là Order" {style.stroke-dash: 4}
+order -> payment: "POST /charge — token dành cho Payment"
+payment."Verify token, scope và actor"
+payment -> issuer: "Client Credentials — ledger:write"
+issuer -> payment: "Token của Payment dành cho Ledger" {style.stroke-dash: 4}
+payment -> ledger: "POST /entry — token của service qua mTLS"
+ledger."Verify audience và scope"
+ledger -> payment: "201 Entry created" {style.stroke-dash: 4}
+payment -> order: "200 Charge OK" {style.stroke-dash: 4}
+order -> gateway: "201 Order created" {style.stroke-dash: 4}
+gateway -> user: "201 Created" {style.stroke-dash: 4}
 ```
 
 **Bốn điểm verify độc lập** trong một lượt đặt hàng. Mỗi service tự verify token ở chặng nó nhận — không tin "service trước đã verify". Đây chính là phòng thủ chiều sâu: nếu Order bị xâm nhập và gửi token giả cho Payment, Payment phải phát hiện và reject.

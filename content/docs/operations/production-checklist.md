@@ -3,8 +3,6 @@ title: "Production Checklist"
 description: "Danh sách kiểm tra chi tiết trước khi đưa hệ JWT lên production: khung ưu tiên P0/P1/P2, từng mục kèm cách XÁC MINH (lệnh/test/cấu hình cụ thể) theo 8 nhóm — thuật toán & khóa, cấp, truyền, lưu, verify, thu hồi, observability, ứng phó sự cố — cùng cấu hình mẫu an toàn, sự cố production thường gặp, diễn tập rollback, và bảng Go/No-Go."
 ---
 
-# Production Checklist
-
 ## Mục lục
 
 - [Tổng quan](#tổng-quan)
@@ -61,17 +59,15 @@ Doc này là **cổng cuối** trước khi hệ JWT lên production. Khác vớ
 
 Chín mục dưới đây thiếu bất kỳ mục nào = **không được lên production**:
 
-```diagram
-□ P0-1  Allowlist thuật toán cố định ở verifier (vd ['RS256']); KHÔNG đọc alg từ token
-□ P0-2  alg:none và algorithm confusion bị từ chối (có test chứng minh)
-□ P0-3  Verify ĐẦY ĐỦ: chữ ký + exp + nbf + iss + aud (không bỏ cổng nào)
-□ P0-4  Secret/private key trong secret manager — KHÔNG hardcode, KHÔNG trong repo/env commit
-□ P0-5  Mọi token truyền qua HTTPS/TLS; cookie có Secure + HttpOnly + SameSite
-□ P0-6  Refresh token KHÔNG ở localStorage (dùng cookie HttpOnly)
-□ P0-7  Access token TTL ngắn (5-15') + có cơ chế refresh
-□ P0-8  KHÔNG dùng decode để phân quyền (chỉ verify mới ra quyết định)
-□ P0-9  KHÔNG log token/secret; redact tự động ở logger
-```
+- **P0-1:** Cố định danh sách thuật toán được phép ở verifier; không lấy chính sách từ token.
+- **P0-2:** Có test chứng minh verifier từ chối token không ký và sai thuật toán.
+- **P0-3:** Verify chữ ký, bắt buộc các claims theo profile và kiểm `exp`, `nbf` nếu có, `iss`, `aud` theo policy.
+- **P0-4:** Đưa secret/private key vào secret manager, không commit vào repo.
+- **P0-5:** Truyền token qua TLS; nếu dùng cookie phiên, đặt `Secure`, `HttpOnly`, `SameSite` và có bảo vệ CSRF phù hợp.
+- **P0-6:** Không lưu refresh token trong `localStorage`.
+- **P0-7:** Đặt TTL access token theo rủi ro và thiết kế luồng làm mới hoặc đăng nhập lại.
+- **P0-8:** Không dùng claims chưa được xác thực để phân quyền.
+- **P0-9:** Cấu hình log để không ghi raw token hoặc secret.
 
 Phần sau giải thích **cách xác minh** từng nhóm.
 

@@ -153,13 +153,22 @@ Hủy mọi token:  user.tokenVersion += 1
 
 ## 7. Logout: một thiết bị vs mọi thiết bị
 
-```mermaid
-flowchart TD
-    L[User bấm Logout] --> Q{Một thiết bị hay mọi thiết bị?}
-    Q -->|Một thiết bị| A[Revoke refresh token của session này<br/>+ client vứt access<br/>+ tùy chọn: denylist jti của access]
-    Q -->|Mọi thiết bị| B[tokensValidAfter = now<br/>HOẶC tokenVersion += 1<br/>+ revoke MỌI refresh của user]
-    A --> R[Access cũ tự chết sau ≤ TTL]
-    B --> R
+```d2 title="Phạm vi logout quyết định refresh token nào bị thu hồi"
+direction: down
+logout: Yêu cầu logout
+scope: Phạm vi phiên? {shape: diamond}
+one: Xóa phiên và thu hồi refresh của thiết bị này
+all: Xóa các phiên và thu hồi mọi refresh của user
+revoke: API có kiểm state thu hồi access token? {shape: diamond}
+now: Từ chối access token đã bị đánh dấu thu hồi
+expiry: Access token cũ có thể còn hiệu lực đến exp
+logout -> scope
+scope -> one: Một thiết bị
+scope -> all: Mọi thiết bị
+one -> revoke
+all -> revoke
+revoke -> now: Có, ví dụ denylist hoặc tokenVersion
+revoke -> expiry: Không
 ```
 
 ```diagram

@@ -325,28 +325,24 @@ Có hai cách triển khai hạ tầng multi-tenant, ảnh hưởng tới thiế
 
 Trọn bộ luồng: user mở app → chọn tenant → đăng nhập → nhận token có `tid`.
 
-```mermaid
-sequenceDiagram
-    participant U as User (browser)
-    participant W as Web App
-    participant A as Auth Server
-    participant D as Identity/Tenant Store
-    U->>W: Mở app, click "Login"
-    W->>A: GET /authorize (OIDC)
-    A-->>U: Hiển thị form đăng nhập
-    U->>A: Submit email + password
-    A->>D: Verify credentials + lookup tenant
-    D-->>A: OK. User thuộc 2 tenant: Acme, GlobEx
-    alt user thuộc 1 tenant
-        A->>A: tid = tenant duy nhất
-    else user thuộc nhiều tenant
-        A-->>U: Hiển thị tenant picker: chọn Acme hay GlobEx?
-        U->>A: Chọn "Acme"
-    end
-    A->>A: Dựng token: sub, tid=Acme, scope theo Acme
-    A->>A: Ký bằng key-Acme (nếu per-tenant) hoặc shared key
-    A-->>W: access_token + refresh_token (tid=Acme)
-    W-->>U: Redirect vào app, context = tenant Acme
+```d2 title="Cấp token trong một tenant cụ thể"
+direction: down
+login: Xác thực tại Identity Provider
+store: Tra các tenant mà user là thành viên
+count: Bao nhiêu tenant hợp lệ? {shape: diamond}
+pick: User chọn một tenant
+verify: Kiểm tra membership và scope của tenant đã chọn
+issue: Ký token có sub, tid và scope của tenant
+reject: Không cấp token
+app: Trả code cho Web App để đổi token
+login -> store -> count
+count -> reject: Không có
+count -> verify: Một
+count -> pick: Nhiều
+pick -> verify
+verify -> issue: Hợp lệ
+issue -> app
+verify -> reject: Không hợp lệ
 ```
 
 ### 8.1. Chi tiết: tenant picker
@@ -373,21 +369,19 @@ Trong SaaS phức tạp, có tình huống: user tenant A cần **gọi một se
 
 ### 9.1. Luồng token exchange (RFC 8693)
 
-```mermaid
-sequenceDiagram
-    participant C as Client (tid=A)
-    participant A as Auth Server
-    participant S as Service (quản lý tenant-B)
-    C->>A: POST /token (grant_type=token-exchange)
-    Note over C,A: subject_token = access_token(tid=A),<br/>requested_tenant = B
-    A->>A: Check: user có quyền cross-tenant?<br/>(vd platform admin)
-    alt có quyền
-        A-->>C: access_token mới (tid=B, scope giảm)
-    else không có quyền
-        A-->>C: 403 Forbidden
-    end
-    C->>S: Gọi API với token tid=B
-    S-->>C: Response
+```d2 title="Đổi token để truy cập tenant B"
+direction: down
+client: Client đang ở tenant A
+issuer: Auth Server xác minh token nguồn
+policy: Chính sách cho phép truy cập B? {shape: diamond}
+new: Cấp token mới có tid B và scope hẹp hơn
+reject: Từ chối đổi token
+service: API của tenant B kiểm tra token, tid và scope
+client -> issuer: Yêu cầu đổi token sang B
+issuer -> policy
+policy -> new: Có
+policy -> reject: Không
+new -> service: Client dùng token mới
 ```
 
 Quy tắc: token exchange **luôn giảm scope**, không bao giờ tăng. Token mới (tid=B) chỉ có quyền tối thiểu cần thiết cho tác vụ, không thừa kế toàn bộ quyền token gốc.

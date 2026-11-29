@@ -68,20 +68,20 @@ Token được cấp trong ba tình huống khác nhau — mỗi tình huống "
 
 ## 3. Pipeline cấp token — 6 bước
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant A as Auth Server (Issuer)
-    participant D as User/Identity Store
-    participant K as Key Store (kid active)
-    C->>A: credentials (password / refresh / client_creds)
-    A->>D: 1. Xác thực danh tính
-    D-->>A: OK + thông tin chủ thể
-    A->>A: 2. Phân quyền: lấy roles/scope hiện hành
-    A->>A: 3. Dựng claims (iss/sub/aud/iat/exp/jti + custom)
-    A->>K: 4. Lấy private key + kid đang active
-    A->>A: 5. Ký (alg, kid vào header)
-    A-->>C: 6. Trả token (+ refresh nếu có)
+```d2 title="Issuer cấp token từ danh tính và quyền đã xác minh"
+shape: sequence_diagram
+client: "Client"
+issuer: "Auth Server"
+store: "Identity Store"
+keys: "Key Store"
+client -> issuer: "Yêu cầu cấp token"
+issuer -> store: "Xác thực subject và tra quyền hiện hành"
+store -> issuer: "Danh tính và quyền" {style.stroke-dash: 4}
+issuer."Chọn audience, thời hạn và scopes được phép"
+issuer -> keys: "Lấy kid của khóa đang active"
+keys -> issuer: "Tham chiếu khóa ký" {style.stroke-dash: 4}
+issuer."Dựng claims và ký theo policy của issuer"
+issuer -> client: "Access token; refresh token nếu có" {style.stroke-dash: 4}
 ```
 
 ```diagram

@@ -3,8 +3,6 @@ title: "OAuth2 và OIDC Integration"
 description: "Tích hợp OAuth2 và OpenID Connect ở tầng giao thức: vì sao dùng provider thay vì tự build auth, tổng quan các grant type (Authorization Code + PKCE, Client Credentials, Refresh, Password, Implicit), ba loại token (access, refresh, ID), discovery document, scopes vs claims, bảng chọn grant theo use case, anti-patterns và cheat sheet."
 ---
 
-# OAuth2 và OIDC Integration
-
 ## Mục lục
 
 - [1. Bối cảnh: đỡ viết 2.000 dòng auth — rồi bị tấn công](#1-bối-cảnh-đỡ-viết-2000-dòng-auth--rồi-bị-tấn-công)
@@ -163,36 +161,51 @@ Access token **ngắn hạn** để nếu bị lộ thì cửa sổ lạm dụng
 Đây là flow **mặc định cho mọi app có người dùng** (SPA, mobile, web SSR). Có 2 bước tách biệt:
 
 1. **Lấy authorization code** — qua trình duyệt (redirect), user đăng nhập tại provider.
-2. **Đổi code lấy token** — qua backend (POST trực tiếp), kèm secret hoặc PKCE verifier.
+2. **Đổi code lấy token** — qua backend (POST trực tiếp), kèm PKCE verifier và, với confidential client, xác thực client theo cấu hình đã đăng ký.
 
-PKCE (Proof Key for Code Exchange) thay thế `client_secret` (không thể giấu trên SPA/mobile) bằng một `code_verifier` ngẫu nhiên sinh client-side: gửi `code_challenge` (hash) khi xin code, gửi `code_verifier` (gốc) khi đổi code. Provider hash rồi so sánh — kẻ tấn công bắt được code cũng không đổi được vì thiếu verifier. Chi tiết code PKCE ở [SPA & Mobile Auth](/implementation/spa-and-mobile-auth/).
+PKCE (Proof Key for Code Exchange) ràng buộc authorization code với một `code_verifier` ngẫu nhiên mà client tạo cho từng lượt đăng nhập. Nó không thay thế xác thực của confidential client. Với S256: gửi `code_challenge` (hash) khi xin code, gửi `code_verifier` (gốc) khi đổi code. Provider hash rồi so sánh — kẻ tấn công bắt được code cũng không đổi được vì thiếu verifier. Chi tiết code PKCE ở [SPA & Mobile Auth](/implementation/spa-and-mobile-auth/).
 
 ### 5.2 Client Credentials (machine-to-machine)
 
 Không có người dùng — chỉ có **service gọi service**. Service A đăng ký với provider, nhận `client_id` + `client_secret`, gọi `/oauth/token` để lấy access token, rồi gọi service B. Phù hợp cron job, background worker, internal API. Code triển khai đầy đủ ở [Microservices Auth](/implementation/microservices-auth/).
 
-```http
-POST /oauth/token HTTP/1.1
-Content-Type: application/x-www-form-urlencoded
+Ví dụ tĩnh sau giả định client đăng ký phương thức `client_secret_basic`. Header xác thực và token trả về đều là giá trị minh họa; transcript không gửi request.
 
-grant_type=client_credentials
-&client_id=order-service
-&client_secret=********
-&audience=inventory-api
-&scope=inventory:read
+```protocol-exchange
+title: Service đổi thông tin xác thực của chính nó lấy access token
+variants:
+  - id: client-credentials
+    title: Client Credentials thành công
+    request:
+      method: POST
+      url: https://issuer.example.invalid/oauth/token
+      headers:
+        - {id: auth, name: Authorization, value: 'Basic DEMO-CREDENTIALS'}
+        - {id: type, name: Content-Type, value: application/x-www-form-urlencoded}
+      body: {kind: text, text: 'grant_type=client_credentials&scope=inventory%3Aread'}
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - {id: type, name: Content-Type, value: application/json}
+        - {id: cache, name: Cache-Control, value: no-store}
+        - {id: pragma, name: Pragma, value: no-cache}
+      body:
+        kind: json
+        json: '{"access_token":"demo-inventory-token","token_type":"Bearer","expires_in":300,"scope":"inventory:read"}'
 ```
 
 ### 5.3 Refresh Token
 
-Không phải flow đăng nhập độc lập — nó là cơ chế **gia hạn**. Khi access hết hạn, client gửi refresh token cho `/oauth/token` để lấy access mới (và đôi khi refresh mới). Hầu hết flow trên đều trả refresh token kèm.
+Không phải flow đăng nhập độc lập — nó là cơ chế **gia hạn**. Khi access hết hạn, client gửi refresh token cho `/oauth/token` để lấy access mới (và đôi khi refresh mới). Authorization Code có thể trả refresh token theo policy của provider. Với Client Credentials, [RFC 6749 §4.4.3](https://www.rfc-editor.org/rfc/rfc6749#section-4.4.3) khuyến nghị không cấp refresh token.
 
 ### 5.4 Password grant & Implicit — vì sao deprecated
 
 <Callout type="warning" title="Hai flow không nên dùng nữa">
 
-**Password grant (Resource Owner Password Credentials):** app tự thu thập mật khẩu rồi gửi cho provider. Việc này (1) phá hoàn toàn mục đích ủy quyền — app thấy mật khẩu user, (2) không hỗ trợ MFA/SSO vì user không bao giờ đến trang provider, (3) OAuth 2.1 đã bỏ. Chỉ còn hợp lý nếu bạn **cả provider lẫn app đều của mình** và chấp nhận rủi ro — nhưng lúc đó dùng Authorization Code + PKCE vẫn tốt hơn.
+**Password grant (Resource Owner Password Credentials):** app tự thu mật khẩu của người dùng. [RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700#section-2.4) yêu cầu không dùng grant này. Dùng Authorization Code + PKCE để người dùng đăng nhập trực tiếp tại provider.
 
-**Implicit grant:** trả access token ngay trong URL fragment sau redirect (`#access_token=...`), không có bước đổi code. Ra đời vì SPA ngày xưa không giữ bí mật được — nhưng token lộ trên URL, vào browser history, lọt vào referrer header. PKCE đã giải quyết vấn đề đó an toàn hơn, nên Implicit bị bỏ.
+**Implicit grant:** trả access token qua phản hồi authorization thay vì đổi code tại token endpoint. Token dễ bị lộ và tái sử dụng hơn; [RFC 9700 §2.1.2](https://www.rfc-editor.org/rfc/rfc9700#section-2.1.2) khuyến nghị dùng Authorization Code thay thế.
 
 </Callout>
 
@@ -292,7 +305,7 @@ Ví dụ: app xin scope `email`, nhưng user **từ chối consent** → token �
 |----------|-------------------|----------|------------|
 | SPA (React, Vue) | ❌ | ✅ | Authorization Code + **PKCE** |
 | Mobile (iOS, Android) | ❌ | ✅ | Authorization Code + **PKCE** |
-| Web app có backend (Next SSR) | ✅ | ✅ | Authorization Code (secret hoặc PKCE) |
+| Web app có backend (Next SSR) | ✅ | ✅ | Authorization Code + PKCE và xác thực confidential client |
 | Desktop app (Electron) | ❌ | ✅ | Authorization Code + **PKCE** |
 | Service → Service (backend) | ✅ | ❌ | **Client Credentials** |
 | Cron job, worker | ✅ | ❌ | **Client Credentials** |
@@ -318,65 +331,65 @@ QUYẾT ĐỊNH NHANH:
 
 ## 9. Authorization Code + PKCE: luồng đầy đủ
 
-Đây là flow phổ biến nhất — đáng hiểu kỹ. Có hai giai đoạn tách rời: **(A) xin code qua trình duyệt**, **(B) đổi code lấy token qua backend**.
+Đây là flow phổ biến nhất — đáng hiểu kỹ. Có hai giai đoạn tách rời: **(A) nhận code qua trình duyệt**, **(B) OIDC client gọi trực tiếp token endpoint**. Với BFF, chặng B chạy ở server; SPA public client có thể tự đổi code nếu provider hỗ trợ.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant U as Người dùng
-    participant C as Client (SPA/App)
-    participant P as Provider (OIDC)
-    participant A as Backend API
-
-    Note over C: Bước 0: sinh code_verifier + code_challenge
-    U->>C: Bấm "Đăng nhập"
-    C->>P: Redirect /authorize?response_type=code&code_challenge=...&state=...
-    Note over U,P: User đăng nhập + consent TẠI provider (client không thấy MK)
-    P-->>C: Redirect về /callback?code=...&state=...
-    C->>C: Kiểm state (chống CSRF), giữ code_verifier
-    C->>P: POST /token (code + code_verifier)
-    P->>P: Hash verifier, so code_challenge → khớp?
-    P-->>C: { access_token, id_token, refresh_token }
-    C->>C: Verify ID token (chữ ký + iss + aud + exp)
-    C->>A: GET /api/me  Authorization: Bearer <access>
-    A->>A: Verify access (chữ ký + aud + scope + exp)
-    A-->>C: Dữ liệu user
-    Note over C,A: Access hết hạn → dùng refresh_token gọi /token lại
+```d2 title="Hai chặng của Authorization Code + PKCE"
+shape: sequence_diagram
+user: "Trình duyệt"
+app: "OIDC Client"
+provider: "Identity Provider"
+api: "Resource API"
+user -> app: "Bấm đăng nhập"
+app."Tạo state, nonce và PKCE verifier; tính challenge S256"
+app -> user: "Redirect sang provider" {style.stroke-dash: 4}
+user -> provider: "GET /authorize — state, nonce và code_challenge"
+provider."Đăng nhập và consent tại provider"
+provider -> user: "Redirect về callback kèm code và state" {style.stroke-dash: 4}
+user -> app: "Chuyển code và state về client"
+app."Đối chiếu state với phiên đăng nhập"
+app -> provider: "POST /token — code, redirect_uri và code_verifier"
+provider."Kiểm code và ràng buộc PKCE"
+provider -> app: "Access token và ID token; refresh token nếu được cấp" {style.stroke-dash: 4}
+app."Kiểm ID token, gồm issuer, audience, expiry và nonce"
+app -> api: "GET /api/me — gửi access token, không gửi ID token"
+api."Kiểm token dành cho API và quyền cần thiết"
+api -> app: "Dữ liệu user" {style.stroke-dash: 4}
 ```
 
 ```diagram
 CHI TIẾT CÁC BƯỚC:
 
-[0] CLIENT sinh:
+[Chuẩn bị] CLIENT sinh:
     code_verifier = random 43-128 ký tự
     code_challenge = BASE64URL(SHA256(code_verifier))   ← gửi đi
     (giữ verifier bí mật, chỉ dùng ở bước đổi token)
 
-[1-3] XIN CODE (qua trình duyệt, redirect):
+[Xin code] (qua trình duyệt, redirect):
     GET /authorize?
         response_type=code
         &client_id=my-app
         &redirect_uri=https://app.com/callback
         &scope=openid profile email
-        &state=<random>            ← chống CSRF, kiểm lại sau
+        &state=<random>            ← đối chiếu lúc callback
+        &nonce=<random>            ← đối chiếu trong ID token
         &code_challenge=<hash>
         &code_challenge_method=S256
 
-[4-6] USER ĐĂNG NHẬP tại provider:
+[Đăng nhập] USER ĐĂNG NHẬP tại provider:
     - client KHÔNG bao giờ thấy mật khẩu
     - provider hiện consent: "App X muốn đọc email của bạn — OK?"
     - redirect về callback kèm ?code=... (ngắn hạn ~10p)
 
-[7-9] ĐỔI CODE LẤY TOKEN (POST trực tiếp, không qua trình duyệt):
+[Đổi code] CLIENT POST trực tiếp đến token endpoint:
     POST /token
         grant_type=authorization_code
-        &code=<code từ bước 6>
+        &code=<code từ callback>
         &redirect_uri=<giống bước xin>
         &client_id=my-app
-        &code_verifier=<gốc, giữ từ bước 0>
+        &code_verifier=<gốc cho lượt đăng nhập này>
     → provider hash verifier, so với challenge lúc xin → khớp mới cấp token
 
-[10] CLIENT verify ID token:
+[Kiểm token] CLIENT verify ID token:
     - tải JWKS từ jwks_uri ( discovery)
     - verify chữ ký RS256, kiểm iss, aud (=client_id), exp, nonce
 ```

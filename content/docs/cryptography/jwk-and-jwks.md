@@ -268,26 +268,20 @@ Một JWKS thật (rút gọn từ Google /oauth2/v3/certs):
 
 Khi nhận token, verifier đọc `kid` trong **header** rồi tra trong JWKS:
 
-```mermaid
-sequenceDiagram
-    participant T as Token (header.kid="2024-q3")
-    participant V as Verifier
-    participant C as JWKS Cache
-    participant J as JWKS Endpoint
-    V->>T: đọc header.kid
-    V->>C: có JWK kid="2024-q3" trong cache?
-    alt cache hit
-        C-->>V: trả JWK
-    else cache miss / kid lạ
-        V->>J: GET /.well-known/jwks.json
-        J-->>V: { keys: [...] }
-        V->>C: cập nhật cache
-        C-->>V: trả JWK (nếu có)
-    end
-    V->>V: kiểm use=sig, kty/alg khớp allowlist → verify chữ ký
-    alt không tìm thấy kid
-        V-->>T: reject (không "thử mọi khóa")
-    end
+```d2 title="Tìm khóa theo kid mà không tin nguồn khóa từ token"
+direction: down
+header: Đọc kid từ header
+cached: Có khóa phù hợp trong JWKS cache? {shape: diamond}
+refresh: Làm mới từ JWKS tin cậy nếu policy cho phép
+match: Tìm thấy khóa phù hợp? {shape: diamond}
+verify: Verify chữ ký với alg và loại khóa đã cấu hình
+reject: Từ chối token
+header -> cached
+cached -> verify: Có
+cached -> refresh: Không
+refresh -> match
+match -> verify: Có
+match -> reject: Không
 ```
 
 ```diagram

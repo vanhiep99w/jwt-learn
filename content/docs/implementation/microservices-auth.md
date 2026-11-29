@@ -143,16 +143,16 @@ KHI NÀO CHỌN A, KHI NÀO CHỌN B?
 
 Khi service tự gọi service khác **không thay mặt người dùng nào** (vd cron job, background worker, đồng bộ dữ liệu), dùng **OAuth Client Credentials**: service tự lấy access token bằng `client_id`/`client_secret`.
 
-```mermaid
-sequenceDiagram
-    participant S as report-svc
-    participant Z as Auth Server
-    participant B as billing-svc
-    S->>Z: POST /token (grant_type=client_credentials, client_id+secret, scope=billing:read)
-    Z-->>S: access token (sub=report-svc, aud=billing-svc, ttl ngắn)
-    S->>B: GET /invoices (Authorization: Bearer <service-token>)
-    B->>B: verify: iss, aud=billing-svc, scope=billing:read
-    B-->>S: 200 data
+```d2 title="Client Credentials: report-svc gọi billing-svc"
+shape: sequence_diagram
+report: "report-svc"
+issuer: "Auth Server"
+billing: "billing-svc"
+report -> issuer: "POST /token — Client Credentials và scope billing:read"
+issuer -> report: "Access token dành cho billing-svc" {style.stroke-dash: 4}
+report -> billing: "GET /invoices — Bearer service token"
+billing."Kiểm chữ ký, iss, aud, exp và scope"
+billing -> report: "200 OK" {style.stroke-dash: 4}
 ```
 
 ```javascript
@@ -234,16 +234,16 @@ TRONG SERVICE MESH (Istio/Linkerd):
 
 Khi service A (đã có user token) cần gọi service B *thay mặt cùng người dùng* nhưng muốn token nhắm đúng B với scope hẹp hơn, dùng **OAuth Token Exchange (RFC 8693)**.
 
-```mermaid
-sequenceDiagram
-    participant A as order-svc
-    participant Z as Auth Server
-    participant B as payment-svc
-    A->>Z: POST /token (grant_type=token-exchange, subject_token=<user-jwt>, audience=payment-svc)
-    Z->>Z: verify user-jwt, thu hẹp scope, đặt aud=payment-svc
-    Z-->>A: access token mới (sub=user, aud=payment-svc, act=order-svc)
-    A->>B: gọi với token mới
-    B->>B: verify aud=payment-svc, thấy act=order-svc (chuỗi ủy quyền)
+```d2 title="Token exchange: order-svc gọi thay mặt user"
+shape: sequence_diagram
+order: "order-svc"
+issuer: "Auth Server"
+payment: "payment-svc"
+order -> issuer: "POST /token — token nguồn và audience payment-svc"
+issuer."Kiểm token nguồn, actor và scope được phép"
+issuer -> order: "Token có sub của user, aud của Payment, act của Order" {style.stroke-dash: 4}
+order -> payment: "Gọi API với token mới"
+payment."Verify token và kiểm chính sách ủy quyền"
 ```
 
 ```javascript
@@ -342,27 +342,30 @@ GIẢ ĐỊNH SAI: "trong VPC/cluster nên không cần verify nữa"
 
 Tình huống: user đặt hàng. `order-svc` gọi `payment-svc` để trừ tiền, `payment-svc` gọi `ledger-svc` ghi sổ.
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant G as Gateway
-    participant O as order-svc
-    participant Z as Auth Server
-    participant P as payment-svc
-    participant L as ledger-svc
-    U->>G: POST /orders (Bearer user-jwt)
-    G->>G: verify user-jwt
-    G->>O: forward (aud chứa order-svc)
-    O->>O: verify aud=order-svc, userId=sub
-    O->>Z: token-exchange → token aud=payment-svc, act=order-svc
-    O->>P: POST /charge (token mới)
-    P->>P: verify aud=payment-svc, thấy act=order-svc, sub=user
-    P->>L: ghi sổ (service-token client_credentials, scope=ledger:write)
-    L->>L: verify (aud=ledger-svc, scope=ledger:write)
-    L-->>P: ok
-    P-->>O: ok
-    O-->>G: 201
-    G-->>U: 201
+```d2 title="Luồng đặt hàng: user token, token trao đổi và service token"
+shape: sequence_diagram
+client: "Client"
+gateway: "Gateway"
+order: "order-svc"
+issuer: "Auth Server"
+payment: "payment-svc"
+ledger: "ledger-svc"
+client -> gateway: "POST /orders — user token"
+gateway."Verify user token và policy ở biên"
+gateway -> order: "Forward token dành cho Order"
+order."Verify và kiểm quyền đặt hàng"
+order -> issuer: "Đổi token sang audience Payment"
+issuer -> order: "Token thay mặt user; actor là Order" {style.stroke-dash: 4}
+order -> payment: "POST /charge — token mới"
+payment."Verify token và quyền charge"
+payment -> issuer: "Client Credentials — ledger:write"
+issuer -> payment: "Service token dành cho Ledger" {style.stroke-dash: 4}
+payment -> ledger: "Ghi sổ với service token"
+ledger."Verify token và kiểm scope"
+ledger -> payment: "Đã ghi sổ" {style.stroke-dash: 4}
+payment -> order: "Đã charge" {style.stroke-dash: 4}
+order -> gateway: "201 Created" {style.stroke-dash: 4}
+gateway -> client: "201 Created" {style.stroke-dash: 4}
 ```
 
 | Chặng | Loại token | aud | Vì sao |

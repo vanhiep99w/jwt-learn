@@ -117,17 +117,17 @@ Bước 3 — attacker dùng refresh token:
      đã kịp gây hại / có thể chủ động làm nạn nhân logout
 ```
 
-```mermaid
-sequenceDiagram
-    participant V as Trình duyệt nạn nhân
-    participant S as Site thật
-    participant X as attacker.com
-    Note over V: mở trang chứa stored XSS
-    V->>V: script chạy: đọc localStorage.refresh_token
-    V->>X: GET /steal?d=<refresh_token>
-    Note over X: attacker giờ có refresh token
-    X->>S: POST /token (refresh_token đánh cắp)
-    S-->>X: access token mới → mạo danh nạn nhân
+```d2 title="Giảm tác động của XSS lên thông tin phiên"
+direction: right
+input: Dữ liệu không tin cậy
+render: Render an toàn theo ngữ cảnh
+browser: Browser chạy ứng dụng
+cookie: Cookie phiên HttpOnly
+bff: BFF giữ OAuth token phía server
+input -> render: Encode hoặc sanitize đúng ngữ cảnh
+render -> browser: Không biến dữ liệu thành script
+browser -> cookie: JavaScript không đọc được giá trị cookie
+cookie -> bff: Browser vẫn gửi cookie theo policy
 ```
 
 > [!NOTE]
@@ -202,17 +202,15 @@ Bước 4 — trình duyệt gửi request + TỰ kèm cookie bank.com → bank.
 Bước 5 — giao dịch thực hiện. Nạn nhân không hề hay biết.
 ```
 
-```mermaid
-sequenceDiagram
-    participant V as Trình duyệt nạn nhân
-    participant E as evil.com
-    participant B as bank.com
-    Note over V,B: nạn nhân đã đăng nhập bank.com (cookie còn sống)
-    V->>E: mở evil.com (vô tình)
-    E-->>V: trả HTML có form auto-submit tới bank.com
-    V->>B: POST /transfer (trình duyệt TỰ kèm cookie bank.com)
-    Note over B: chỉ kiểm cookie → tưởng nạn nhân → thực hiện
-    B-->>V: 200 (đã chuyển tiền cho attacker)
+```d2 title="Chặn request thay đổi dữ liệu thiếu bằng chứng CSRF"
+direction: right
+request: Request thay đổi dữ liệu có cookie
+policy: Cookie hợp lệ và CSRF check đạt? {shape: diamond}
+authz: Kiểm quyền trước khi thực hiện
+reject: Từ chối, không thay đổi dữ liệu
+request -> policy
+policy -> authz: Có
+policy -> reject: Không
 ```
 
 > [!NOTE]

@@ -1,9 +1,7 @@
 ---
 title: "Case Study: Web App Login End-to-End"
-description: "Thiết kế login flow dùng JWT cho web app thực tế — từ việc chọn kiến trúc SPA + localStorage, SPA + BFF, đến SSR + httpOnly cookie, quyết định lưu access token ở memory và refresh token ở cookie HttpOnly, login/logout flow, phòng thủ XSS/CSRF, code BFF pattern và ADR chọn BFF. Văn phong đời thường, kèm diagram và anti-patterns."
+description: "Thiết kế login flow dùng JWT cho web app thực tế — từ việc chọn kiến trúc SPA + localStorage, SPA + BFF, đến SSR + httpOnly cookie, quyết định giữ access và refresh token ở BFF, chỉ gửi session cookie HttpOnly về trình duyệt, login/logout flow, phòng thủ XSS/CSRF, code BFF pattern và ADR chọn BFF. Văn phong đời thường, kèm diagram và anti-patterns."
 ---
-
-# Case Study: Web App Login End-to-End
 
 ## Mục lục
 
@@ -11,7 +9,7 @@ description: "Thiết kế login flow dùng JWT cho web app thực tế — từ
 - [2. Bài toán phổ biến nhất: user đăng nhập web app, rồi sao nữa?](#2-bài-toán-phổ-biến-nhất-user-đăng-nhập-web-app-rồi-sao-nữa)
 - [3. Yêu cầu hệ thống](#3-yêu-cầu-hệ-thống)
 - [4. Ba kiến trúc login — và cuộc chiến storage](#4-ba-kiến-trúc-login--và-cuộc-chiến-storage)
-- [5. Token storage decision: access ở memory, refresh ở cookie](#5-token-storage-decision-access-ở-memory-refresh-ở-cookie)
+- [5. BFF giữ OAuth token ở đâu?](#5-bff-giữ-oauth-token-ở-đâu)
 - [6. Login flow — sequence đầy đủ](#6-login-flow--sequence-đầy-đủ)
 - [7. Logout flow — xóa client thôi là chưa đủ](#7-logout-flow--xóa-client-thôi-là-chưa-đủ)
 - [8. XSS và CSRF — hai họ tấn công đối nghịch](#8-xss-và-csrf--hai-họ-tấn-công-đối-nghịch)
@@ -26,7 +24,7 @@ description: "Thiết kế login flow dùng JWT cho web app thực tế — từ
 
 Bạn vận hành một web app — một dashboard SaaS, một trang thương mại điện tử, hay một nội bộ tool. Mọi thứ chạy trên trình duyệt: React/Next.js ở frontend, một cụm API REST ở backend. User đăng nhập bằng email + password, server cấp cho một JWT, và từ đó mọi lời gọi API đều kèm cái token ấy.
 
-Một chiều thứ Sáu, security team chuyển một báo cáo đáng sợ:
+Giả sử security team nhận được báo cáo minh họa sau:
 
 ```text
 SEV-2: Phát hiện token bị lạm dụng
@@ -40,24 +38,10 @@ SEV-2: Phát hiện token bị lạm dụng
 
 Vấn đề không nằm ở chữ ký JWT (chữ ký vẫn đúng), không nằm ở expiration (token vẫn còn hạn). Vấn đề nằm ở chỗ: **token được lưu ở `localStorage`, và một con script độc hại (XSS) đã đọc được nó, gửi về server kẻ tấn công**. Từ khoảnh khắc đó, kẻ tấn công có phiên của user — không cần password, không cần login lại.
 
-```diagram
-   User "linh" đăng nhập → access_token lưu vào localStorage
-                                     │
-                                     ▼
-   Trang web bị XSS (một thư viện npm lỗi, một widget bên thứ 3)
-                                     │
-                                     ▼
-   Script độc: localStorage.getItem('access_token')
-                                     │
-                                     ▼
-   POST attacker.com/steal  ←  token bay đi, kẻ tấn công có phiên
-                                     │
-                                     ▼
-   ❌ Dùng token gọi API: DELETE /api/projects/prj_8821   ← DAMAGE
-```
+Một token bị lộ vẫn qua được bước verify nếu chưa hết hạn. Vì vậy, phản ứng tức thời là vô hiệu phiên hoặc token bị ảnh hưởng, còn thay đổi dài hạn là không để token OAuth trong vùng mà script của trang có thể đọc.
 
 <Callout type="error" title="localStorage + access token = mời gọi ăn cắp">
-Đây không phải lỗi lý thuyết. Đây là lỗi top-1 của mọi web app dùng JWT sai cách: nhét access token vào <code>localStorage</code> rồi tưởng đã xong auth. Bất kỳ XSS nào — dù chỉ một widget quảng cáo lỗi — cũng đọc được token và lấy cắp phiên. Doc này mổ xẻ cách thiết kế login flow cho web app sao cho token <strong>không bao giờ chạm nơi mà JavaScript đọc được</strong>.
+Không đặt access token production trong <code>localStorage</code>. Bất kỳ XSS nào — dù chỉ một widget quảng cáo lỗi — cũng đọc được token và lấy cắp phiên. Doc này mổ xẻ cách thiết kế login flow cho web app sao cho token <strong>không bao giờ chạm nơi mà JavaScript đọc được</strong>.
 </Callout>
 
 ---
@@ -66,31 +50,13 @@ Vấn đề không nằm ở chữ ký JWT (chữ ký vẫn đúng), không nằ
 
 Web app login là bài toán **phổ biến nhất** trong mọi hệ thống có auth — phổ biến hơn cả multi-tenant hay service-to-service. Mọi sản phẩm web đều có nó. Nhưng nó cũng là bài toán **rẽ nhánh nhiều nhất**: chưa kịp viết form login đã phải trả lời cả chục câu hỏi kiến trúc.
 
-```diagram
-   Cây quyết định — chỉ riêng "login cho web app" đã rẽ nhánh:
+| Quyết định | Câu hỏi cần trả lời |
+|---|---|
+| Frontend | SPA gọi API trực tiếp hay đi qua một server cùng origin? SSR server có thể đảm nhiệm vai trò BFF không? |
+| Truyền | Trình duyệt gửi Bearer header hay chỉ gửi cookie phiên cho BFF? |
+| Lưu | OAuth token nằm ở client hay phiên server? Nếu dùng cookie, xác định rõ cookie chứa gì và cần chống CSRF ở đâu. |
 
-   1. Frontend kiểu gì?
-      ├── SPA (React/Vue thuần, chạy ở trình duyệt)
-      ├── SSR (Next.js/Nuxt render ở server)
-      └── Hybrid (SSR + hydration)
-
-   2. Token truyền bằng gì?
-      ├── Authorization: Bearer header
-      └── Cookie (HttpOnly? Secure? SameSite?)
-
-   3. Token lưu ở đâu?
-      ├── localStorage          ← ❌ dễ bị XSS ăn trộm
-      ├── sessionStorage        ← ❌ cũng bị XSS, lại mất khi đóng tab
-      ├── biến JS (memory)      ← ✅ XSS không đọc được, nhưng mất khi reload
-      ├── cookie HttpOnly       ← ✅ JS không đọc, nhưng đẻ rủi ro CSRF
-      └── IndexedDB             ← ❌ phức tạp, vẫn bị XSS
-
-   4. Có BFF không?
-      ├── Có  → token không bao giờ chạm trình duyệt
-      └── Không → client tự giữ token, gọi API trực tiếp
-```
-
-Mỗi nhánh kéo theo cả hệ lụy: bảo mật, trải nghiệm người dùng (UX), độ phức tạp code, khả năng vận hành. Sai kiến trúc ngay từ đầu = trả nợ suốt vòng đời sản phẩm. Đó là lý do doc này **tập trung vào quyết định kiến trúc**, chứ không phải "cách gọi API với JWT" (việc đó dễ).
+Mỗi lựa chọn có hệ quả riêng: bảo mật, trải nghiệm người dùng (UX), độ phức tạp code, khả năng vận hành. Sai kiến trúc ngay từ đầu = trả nợ suốt vòng đời sản phẩm. Đó là lý do doc này **tập trung vào quyết định kiến trúc**, chứ không phải "cách gọi API với JWT" (việc đó dễ).
 
 > [!IMPORTANT]
 > Khác với [multi-tenant SaaS](/case-studies/multi-tenant-saas/) (bài toán ranh giới tenant) hay [zero-trust API](/case-studies/zero-trust-api/) (bài toán verify ở từng hop), web app login tập trung vào **một câu hỏi duy nhất: client giữ token kiểu nào để vừa tiện vừa an toàn?** Đáp án đúng không phải "chọn một nơi lưu" — mà là kết hợp nhiều nơi, mỗi loại token một nơi, bù đổ ưu/nhược cho nhau.
@@ -120,12 +86,12 @@ Trước khi chọn kiến trúc, phải rõ yêu cầu. Một web app auth tố
 | **Bảo mật token** | Token không bị XSS đọc được | Token = phiên, lộ token = lộ tài khoản |
 | **Chống CSRF** | Request trái phép từ site khác bị chặn | Cookie-based auth mở cửa CSRF |
 | **UX mượt** | Reload không mất phiên, không giật khi refresh | Khách hàng ghét login lại liên tục |
-| **Độ trễ login** | < 500ms từ submit đến vào app | Chậm = bounce rate cao |
+| **Độ trễ login** | Đặt SLO và đo tại hệ thống thật | BFF thêm một hop trong đường đi |
 | **Stateless backend** | API không query DB mỗi request | Access token phải verify offline |
 | **Khả năng thu hồi** | Logout / lộ token → token chết trong < 5s | Không thể "đợi token hết hạn tự nhiên" |
 
 > [!NOTE]
-> Có một mâu thuẫn cốt lõi: <strong>UX muốn token sống lâu</strong> (không login lại), nhưng <strong>bảo mật muốn token sống ngắn</strong> (lộ thì ít thiệt hại). Giải pháp không phải chọn một — mà là tách access token (ngắn) khỏi refresh token (dài), mỗi loại lưu ở nơi khác nhau. Chi tiết ở [§5](#5-token-storage-decision-access-ở-memory-refresh-ở-cookie).
+> Có một mâu thuẫn cốt lõi: <strong>UX muốn token sống lâu</strong> (không login lại), nhưng <strong>bảo mật muốn token sống ngắn</strong> (lộ thì ít thiệt hại). Giải pháp không phải chọn một — mà là tách access token (ngắn) khỏi refresh token (dài), mỗi loại dùng ở endpoint khác nhau. Trong BFF, cả hai vẫn ở phía server. Chi tiết ở [§5](#5-bff-giữ-oauth-token-ở-đâu).
 
 Xem sâu về tradeoff hai loại token: [access-token-vs-refresh-token](/lifecycle/access-token-vs-refresh-token/).
 
@@ -137,53 +103,49 @@ Có ba cách phổ biến để thiết kế login cho web app. Mỗi cách là 
 
 ### 4.1. Kiến trúc A — SPA + localStorage (cách phổ biến, cách nguy hiểm)
 
-```diagram
-   ┌─────────────┐                        ┌──────────────┐
-   │  SPA        │  ── login ───────────▶ │  Auth Server │
-   │  (browser)  │  ◀── access_token ──── │              │
-   │             │                        └──────────────┘
-   │  token lưu: │
-   │ localStorage│  ── API call (Bearer) ─▶  Backend API
-   └─────────────┘
+```d2 title="SPA gọi API trực tiếp, token ở phía client"
+direction: right
+spa: SPA trong trình duyệt
+storage: localStorage — script cùng origin đọc được
+issuer: Auth Server
+api: Resource API
+spa -> issuer: Đăng nhập
+issuer -> spa: Access token
+spa -> storage: Lưu token (không khuyến nghị)
+spa -> api: Gọi API với Bearer token
 ```
 
-Client tự giữ token trong `localStorage`, tự gắn `Authorization: Bearer` vào mỗi request. Đây là cách mà 80% tutorial trên mạng dạy — và cũng là cách mà 80% app bị ăn cắp token.
+Client tự giữ token trong `localStorage`, tự gắn `Authorization: Bearer` vào mỗi request. Script chạy trong cùng origin có thể đọc dữ liệu lưu ở đây, vì vậy không dùng cách này cho token production.
 
 ### 4.2. Kiến trúc B — SPA + BFF (cách khuyên dùng)
 
-```diagram
-   ┌─────────────┐         ┌─────────────┐         ┌──────────────┐
-   │  SPA        │ cookie  │  BFF        │ token   │  Auth Server │
-   │  (browser)  │ ◀─────▶ │  (backend   │ ◀─────▶ │              │
-   │             │ HttpOnly│   for FE)   │  (server│              │
-   │  token lưu: │         │             │   side) │              │
-   │  KHÔNG có!  │         │  giữ token  │         └──────────────┘
-   └─────────────┘         │  ở server   │
-                           └──────┬──────┘
-                                  │  API call (Bearer)
-                                  ▼
-                            ┌──────────────┐
-                            │  Backend API │
-                            └──────────────┘
+```d2 title="BFF giữ cả access và refresh token phía server"
+direction: right
+spa: SPA trong trình duyệt
+bff: BFF
+store: Session store {shape: cylinder}
+issuer: Identity Provider
+api: Resource API
+spa -> bff: Gửi session cookie HttpOnly
+bff -> store: Tra phiên; giữ OAuth token ở đây
+bff -> issuer: Đổi code và làm mới token
+bff -> api: Gắn Bearer access token
 ```
 
-**BFF (Backend-For-Frontend)** là một lớp server mỏng đứng giữa trình duyệt và API. BFF nhận token từ auth server, **giữ ở server** (không bao giờ gửi về trình duyệt), và giao tiếp với SPA bằng **cookie HttpOnly**. Trình duyệt không bao giờ thấy JWT — XSS có cũng không đọc được gì.
+**BFF (Backend-For-Frontend)** là một lớp server mỏng đứng giữa trình duyệt và API. BFF nhận token từ auth server, **giữ ở server** (không bao giờ gửi về trình duyệt), và giao tiếp với SPA bằng **cookie HttpOnly**. Script của trang không đọc được token OAuth từ trình duyệt, nhưng nếu có XSS, script vẫn có thể gọi BFF bằng phiên đang hoạt động.
 
 ### 4.3. Kiến trúc C — SSR + httpOnly cookie (cách Next.js thuần)
 
-```diagram
-   ┌─────────────────────────────────┐         ┌──────────────┐
-   │  SSR Server (Next.js)           │  token  │  Auth Server │
-   │  ┌───────────────────────────┐  │ ◀─────▶ │              │
-   │  │ Render HTML + verify token│  │         └──────────────┘
-   │  └───────────────────────────┘  │
-   │  cookie HttpOnly cho browser    │
-   └────────────────┬────────────────┘
-                    │  server gọi API (Bearer, từ server)
-                    ▼
-              ┌──────────────┐
-              │  Backend API │
-              └──────────────┘
+```d2 title="SSR server cũng có thể làm BFF"
+direction: right
+browser: Trình duyệt
+ssr: SSR server (ví dụ Next.js)
+issuer: Auth Server
+api: Resource API
+browser -> ssr: Request có session cookie
+ssr -> browser: HTML đã render
+ssr -> issuer: Trao đổi hoặc làm mới token
+ssr -> api: Gọi API với Bearer token phía server
 ```
 
 Với SSR (Next.js full-stack, Remix, Nuxt), chính server render là nơi giữ token — cookie HttpOnly chỉ là "chỉ thị phiên" giữa trình duyệt và server render. Không cần BFF riêng vì SSR server **chính là** BFF.
@@ -213,122 +175,58 @@ Dù chọn kiến trúc nào, nguyên tắc north-star là: <strong>JWT không n
 
 ---
 
-## 5. Token storage decision: access ở memory, refresh ở cookie
+<span id="5-token-storage-decision-access-ở-memory-refresh-ở-cookie" />
 
-Đây là quyết định kỹ thuật quan trọng nhất của web app login. Không lưu cả hai token ở cùng một nơi — mà tách ra theo vòng đời và mức độ nhạy cảm.
+## 5. BFF giữ OAuth token ở đâu?
+
+Trong kiến trúc BFF, trình duyệt chỉ giữ **session ID opaque** trong cookie. Hai token OAuth đều ở phía server. Cookie không chứa refresh token.
 
 ### 5.1. Hai loại token, hai vai trò
 
-```diagram
-   ACCESS TOKEN                          REFRESH TOKEN
-   ┌──────────────────────┐              ┌──────────────────────┐
-   │ • ngắn hạn (5-15')   │              │ • dài hạn (vài giờ   │
-   │ • stateless, verify  │              │   đến vài ngày)      │
-   │   offline            │              │ • stateful, server   │
-   │ • gửi mỗi request    │              │   phải tra DB        │
-   │ • lộ = thiệt hại,    │              │ • lộ = THIỆT HẠI     │
-   │   nhưng giới hạn thời│              │   NGHIÊM TRỌNG (phiên│
-   │  gian (hết hạn nhanh)│              │   kéo dài)           │
-   └──────────┬───────────┘              └──────────┬───────────┘
-              │                                     │
-              ▼                                     ▼
-   Lưu ở: biến JS (memory)              Lưu ở: cookie HttpOnly + Secure
-   (mất khi reload, OK vì có            (JS không đọc, chỉ gửi tự động
-   refresh token để xin lại)             về BFF same-origin)
-```
-
 | | Access token | Refresh token |
-|--|--------------|---------------|
-| **Tuổi thọ** | 5-15 phút | 8h - 30 ngày |
-| **State** | Stateless (verify bằng chữ ký) | Stateful (server tra DB) |
-| **Tần suất gửi** | Mỗi request API | Chỉ khi access hết hạn |
-| **Nơi lưu (BFF arch)** | Memory của BFF (không bao giờ về browser) | Cookie HttpOnly (chỉ BFF same-origin nhận) |
-| **Nếu lộ** | Hại nhưng chặn được (hết hạn nhanh) | Hại nặng (phiên sống lâu) |
-
-> [!TIP]
-> Quy tắc bất đối xứng: <strong>access token dễ lộ (gửi mỗi request) nên phải sống ngắn</strong>; <strong>refresh token khó lộ (gửi ít) nên được sống lâu</strong>. Càng ít gửi = càng an toàn để giữ lâu. Ngược lại, cái gì gửi nhiều thì phải tự huỷ nhanh.
+|---|---|---|
+| Dùng ở đâu? | BFF gọi Resource API | BFF gọi token endpoint |
+| Giữ ở đâu? | Session store phía BFF | Cùng phiên phía BFF |
+| Nếu lộ? | Có thể dùng quyền của token tới khi hết hạn hoặc bị thu hồi | Có thể kéo dài phiên nếu cơ chế phát hiện/thu hồi không chặn được |
 
 ### 5.2. Vì sao không để cả hai ở cookie HttpOnly?
 
-Nghe có vẻ an toàn — cả hai đều JS không đọc được. Nhưng có hai vấn đề:
+BFF không cần giao cả hai token cho trình duyệt. Session ID cho phép BFF xóa phiên ngay ở server và thay token mà không đổi giao thức với SPA. Với mô hình SPA gọi API trực tiếp, cách lưu token là quyết định khác; xem [HTTP Transport & Storage](/implementation/http-transport-and-storage/).
 
-- **CSRF**: cookie tự gửi với mọi request cross-site. Nếu refresh token là cookie, một form giả mạo trên `evil.com` có thể ép trình duyệt gửi refresh token tới BFF. Phải thêm CSRF token / SameSite=Strict để chặn — phức tạp thêm.
-- **Access token gửi mỗi request**: nếu access token là cookie, mỗi request tới **bất kỳ** endpoint same-origin đều kèm token — kể cả endpoint tĩnh (ảnh, CSS). Tăng diện tấn công không cần thiết.
-
-Giải pháp BFF: **access token chỉ tồn tại trong RAM của BFF** (request-scoped hoặc short cache), **refresh token là cookie HttpOnly** chỉ dùng để xin access mới.
-
-```diagram
-   ✅ BFF đúng cách:
-   Browser  ←──(cookie HttpOnly: refresh_token)──▶  BFF  ──(Bearer: access_token)──▶  API
-                    chỉ BFF đọc được                       BFF giữ access trong RAM
-                                                            (browser không bao giờ thấy)
-
-   ❌ SPA localStorage:
-   Browser  ──(Authorization: Bearer access)──▶  API
-             ↑ token nằm ở localStorage, XSS đọc được
-             ↑ refresh cũng ở localStorage → lộ = mất phiên vĩnh viễn
-```
-
-<Callout type="warn" title="Refresh token rotation là bắt buộc">
-Refresh token lưu ở cookie HttpOnly vẫn có thể bị đánh cắp qua CSRF nếu SameSite sai hoặc qua XSS redirect. Bảo vệ thêm: <strong>refresh token rotation</strong> — mỗi lần dùng refresh để lấy access mới, refresh cũ bị thu hồi và phát refresh mới. Nếu refresh cũ xuất hiện lại → đó dấu hiệu token bị trộm (hai bên cùng dùng) → thu hồi toàn bộ. Xem: <a href="/lifecycle/access-token-vs-refresh-token/">access-token-vs-refresh-token</a>.
-</Callout>
+Cookie `HttpOnly` giảm rủi ro bị script đọc trực tiếp, nhưng trình duyệt vẫn có thể gửi cookie theo cookie policy. Dùng `SameSite` phù hợp và kiểm CSRF trên các thao tác thay đổi dữ liệu. BFF cần xử lý làm mới token đồng thời và lưu refresh token mới nếu provider dùng rotation.
 
 ---
 
 ## 6. Login flow — sequence đầy đủ
 
-Trọn bộ luồng: user nhập password → auth server xác thực → BFF nhận token → trình duyệt nhận cookie phiên.
+Người dùng đăng nhập tại Identity Provider. BFF xác minh callback, đổi authorization code bằng PKCE và tạo phiên phía server; trình duyệt không nhận token OAuth.
 
-```mermaid
-sequenceDiagram
-    participant U as User (browser)
-    participant S as SPA
-    participant B as BFF
-    participant A as Auth Server
-    participant API as Backend API
-
-    U->>S: Nhập email + password
-    S->>B: POST /auth/login {email, password}
-    B->>A: POST /token (password grant)
-    A->>A: Verify credentials
-    A-->>B: access_token (15') + refresh_token (8h)
-    B->>B: Lưu access_token trong RAM (user session)
-    B-->>S: Set-Cookie: __Host-session=... (HttpOnly, Secure, SameSite=Lax)
-    S-->>U: Redirect vào dashboard
-    U->>S: Mở dashboard, gọi API
-    S->>B: GET /api/projects (Cookie: __Host-session gửi tự động)
-    B->>B: Lấy access_token từ session (RAM)
-    B->>API: GET /projects (Authorization: Bearer <access>)
-    API-->>B: 200 OK {projects}
-    B-->>S: 200 OK (dữ liệu)
-    S-->>U: Hiển thị dashboard
+```d2 title="Đăng nhập BFF bằng Authorization Code + PKCE"
+shape: sequence_diagram
+browser: "Trình duyệt"
+bff: "BFF"
+issuer: "Identity Provider"
+api: "Backend API"
+browser -> bff: "GET /auth/login"
+bff -> browser: "Redirect sang /authorize — state, nonce, PKCE challenge" {style.stroke-dash: 4}
+browser -> issuer: "Đăng nhập trực tiếp tại provider"
+issuer -> browser: "Redirect về callback của BFF kèm code và state" {style.stroke-dash: 4}
+browser -> bff: "GET /auth/callback"
+bff -> issuer: "POST /token — code và PKCE verifier"
+issuer -> bff: "Token OAuth/OIDC cho BFF" {style.stroke-dash: 4}
+bff."Kiểm callback và ID token; lưu token phía server"
+bff -> browser: "Set-Cookie __Host-session và redirect về app" {style.stroke-dash: 4}
+browser -> bff: "GET /api/projects — chỉ gửi session cookie"
+bff -> api: "GET /projects — Bearer access token"
+api -> bff: "200 OK" {style.stroke-dash: 4}
+bff -> browser: "Dữ liệu dự án, không có token" {style.stroke-dash: 4}
 ```
 
-### 6.1. Tại sao BFF lưu access token trong RAM, không phải DB?
+### 6.1. Chọn session store cho BFF
 
-Access token ngắn (15'), lưu trong **in-memory session store** của BFF (Redis, hoặc memory của process) là đủ:
+Map trong process đủ để minh họa, nhưng mất khi restart và không chia sẻ giữa instance. Với nhiều instance, dùng session store dùng chung có TTL và kiểm soát quyền truy cập. BFF dùng refresh token của phiên để làm mới access token mà không phải gửi token cho SPA.
 
-```diagram
-   Login thành công → BFF tạo "phiên người dùng" keyed bằng session_id
-                      │
-                      ▼
-   session_id lưu trong cookie HttpOnly của browser
-   BFF map session_id → { access_token, refresh_token, user_info, exp }
-                      │
-                      ▼
-   Mỗi request từ SPA → BFF đọc session_id từ cookie
-                      → tra RAM lấy access_token
-                      → gọi API với Bearer
-                      │
-                      ▼
-   Khi access hết hạn → BFF dùng refresh_token (có trong session) xin mới
-                      → SPA không bao giờ biết chuyện refresh xảy ra
-```
-
-Điểm hay: **trình duyệt chỉ thấy một cookie session mù** — không biết access token là gì, không biết refresh token là gì. XSS có chiếm trang cũng chỉ lấy được `session_id`, mà `session_id` thì **không gọi được API trực tiếp** (API cần Bearer, BFF mới dịch session→Bearer).
-
-> [!NOTE]
-> Đây chính là lý do BFF mạnh hơn localStorage: nó <strong>chia tách "ai được gọi API"</strong> (chỉ BFF, qua Bearer) <strong>và "ai giữ phiên người dùng"</strong> (browser, qua session cookie). Kẻ tấn công lấy được session cookie cũng không gọi được API nếu không đi qua BFF — và BFF có thể thêm CSRF token, rate limit, IP binding.
+`HttpOnly` chặn việc đọc giá trị cookie qua API JavaScript. Nó không chặn script độc gọi endpoint cùng origin bằng cookie đang có, nên BFF vẫn cần phòng XSS, kiểm danh tính và phân quyền cho từng request.
 
 ---
 
@@ -336,55 +234,30 @@ Access token ngắn (15'), lưu trong **in-memory session store** của BFF (Red
 
 Nhiều app làm logout sai: chỉ `localStorage.removeItem('token')` rồi redirect về trang login. **Token vẫn còn hiệu lực ở server** — nếu nó đã bị đánh cắp trước đó, kẻ tấn công vẫn dùng được cho đến khi hết hạn.
 
-```diagram
-   ❌ LOGOUT NỬA VỪI (nguy hiểm):
-   User click "Logout"
-      → SPA xóa token khỏi client (localStorage/memory)
-      → redirect về /login
-      → nhưng token server-side vẫn sống!
-      → nếu token đã bị trộm trước đó → kẻ tấn công vẫn dùng bình thường
-      → "logout" chỉ đánh lừa người dùng, không phải kẻ tấn công
-
-   ✅ LOGOUT ĐÚNG (hai chân):
-   1. Xóa ở client:   cookie session, biến memory, redirect
-   2. Thu hồi ở server: gọi auth server revoke refresh_token
-                       (và access nếu có cơ chế denylist jti)
-```
+1. Ở BFF, vô hiệu phiên phía server và yêu cầu provider thu hồi refresh token.
+2. Ở trình duyệt, xóa cookie phiên và đưa người dùng về màn hình đăng nhập.
+3. Nếu cần từ chối access token đã cấp ngay, Resource API phải kiểm thêm trạng thái thu hồi.
 
 ### 7.1. Sequence logout đầy đủ
 
-```mermaid
-sequenceDiagram
-    participant U as User (browser)
-    participant S as SPA
-    participant B as BFF
-    participant A as Auth Server
-
-    U->>S: Click "Logout"
-    S->>B: POST /auth/logout (Cookie gửi tự động)
-    B->>B: Đọc session_id → tra refresh_token
-    B->>A: POST /revoke { token: refresh_token }
-    A->>A: Đánh dấu refresh_token revoked (DB)
-    A-->>B: 204 No Content
-    B->>B: Xoá session khỏi RAM
-    B-->>S: Set-Cookie: __Host-session=; Max-Age=0 (xóa cookie)
-    S-->>U: Redirect /login
-    Note over U,A: access_token cũ còn 15' nhưng hết hạn tự nhiên<br/>refresh đã chết → không gia hạn được → phiên chấm dứt
+```d2 title="Logout: thu hồi refresh token và xóa phiên BFF"
+shape: sequence_diagram
+browser: "Trình duyệt"
+bff: "BFF"
+issuer: "Auth Server"
+browser -> bff: "POST /auth/logout — cookie + CSRF protection"
+bff."Tìm phiên phía server và vô hiệu hóa phiên cục bộ"
+bff -> issuer: "POST /revoke — refresh token của phiên"
+issuer -> bff: "200 OK nếu theo RFC 7009" {style.stroke-dash: 4}
+bff -> browser: "Xóa __Host-session; về trang đăng nhập" {style.stroke-dash: 4}
+issuer."Access token đã cấp có thể còn hiệu lực đến exp"
 ```
 
 ### 7.2. Vấn đề access token đã phát hành
 
 Vì access token **stateless** (server không tra DB khi verify), revoke refresh token **không lập tức giết access token**. Access cũ vẫn dùng được cho đến khi `exp` tới (thường 5-15'). Đây là lý do access token **phải ngắn**.
 
-```diagram
-   Logout lúc T=0:
-      refresh_token → revoked ngay ✅
-      access_token  → vẫn sống đến T=15' (vì stateless, không check được)
-                     → nhưng sau 15' hết hạn, không refresh được → chết
-
-   Vòng đời access: 15' = cửa sổ thiệt hại tối đa nếu token đã bị trộm
-   → Đó là vì sao access token KHÔNG BAO GIỜ dài hạn
-```
+Ví dụ, nếu TTL access token là 15 phút và logout xảy ra khi token còn 3 phút, token có thể được chấp nhận thêm 3 phút (cộng leeway nếu có) khi API không kiểm trạng thái thu hồi.
 
 <Callout type="warn" title="Cần thu hồi access ngay? Phải dùng denylist">
 Nếu yêu cầu non-functional là "logout → token chết trong &lt; 5s" (xem [§3.2](#32-non-functional-requirements)), thì logout không đủ — phải có cơ chế <strong>denylist theo <code>jti</code></strong>: mỗi access token có id (<code>jti</code>), và API gateway check <code>jti</code> có trong denylist không trước khi cho qua. Đây đánh đổi <strong>stateless → stateful</strong> (mỗi request phải tra cache). Chi tiết và 4 chiến lược thu hồi: <a href="/lifecycle/revocation-and-logout/">revocation-and-logout</a>.
@@ -394,16 +267,7 @@ Nếu yêu cầu non-functional là "logout → token chết trong &lt; 5s" (xem
 
 User đăng nhập ở laptop + điện thoại. Muốn logout hết: gọi revoke cho **mọi refresh token** thuộc user đó (không chỉ session hiện tại). Auth server phải lưu refresh token theo user, có thể liệt kê và thu hồi hàng loạt.
 
-```diagram
-   User "linh" có 3 thiết bị active:
-      refresh_laptop, refresh_phone, refresh_tablet
-      │
-      ▼
-   "Logout all devices" → revoke WHERE user_id = linh
-      → cả 3 refresh token chết
-      → access token của 3 thiết bị hết hạn trong 15' → chết theo
-      → phiên sạch sẽ
-```
+Nếu người dùng có ba phiên đang mở, thao tác này phải vô hiệu cả ba phiên BFF và xử lý refresh token tương ứng. Nó không tự thu hồi access token đang còn hạn ở Resource API.
 
 ---
 
@@ -411,25 +275,7 @@ User đăng nhập ở laptop + điện thoại. Muốn logout hết: gọi revo
 
 Web app login phải đối mặt **hai họ tấn công đối nghịch**, và cách phòng thủ của chúng **mâu thuẫn trực tiếp**. Hiểu được cặp mâu thuẫn này là chìa khoá chọn kiến trúc đúng.
 
-```diagram
-   XSS (Cross-Site Scripting):           CSRF (Cross-Site Request Forgery):
-   ┌────────────────────────────┐        ┌────────────────────────────┐
-   │ Script độc chạy TRONG      │        │ Site khác lừa trình duyệt  │
-   │ trang nạn nhân             │        │ TỰ GỬI request kèm cookie  │
-   │                            │        │                            │
-   │ Mục tiêu: ĐỌC token        │        │ Mục tiêu: dùng phiên để    │
-   │  (localStorage, biến JS)   │        │  THỰC HIỆN hành động       │
-   │                            │        │  (không cần đọc token)     │
-   │ Phòng: token nơi JS        │        │ Phòng: SameSite, CSRF      │
-   │  KHÔNG đọc được            │        │  token, Origin check       │
-   │  (httpOnly cookie)         │        │                            │
-   └────────────────────────────┘        └────────────────────────────┘
-        ▲                                          ▲
-        │            MÂUU THUẪN                    │
-        └──────────────────────────────────────────┘
-   httpOnly cookie chống XSS (JS không đọc)
-   NHƯNG đẻ ra CSRF (cookie tự gửi cross-site)
-```
+`HttpOnly` giới hạn việc đọc cookie bằng JavaScript; nó không loại bỏ XSS. Với xác thực dựa trên cookie, kiểm CSRF để từ chối request thay đổi dữ liệu mà người dùng không chủ ý gửi. Hai biện pháp bảo vệ hai ranh giới khác nhau.
 
 ### 8.1. Ma trận nơi-lưu × loại-tấn-công
 
@@ -442,199 +288,65 @@ Web app login phải đối mặt **hai họ tấn công đối nghịch**, và 
 | Cookie HttpOnly + SameSite=Lax + CSRF token | ✅ | ✅ | ✅ cân bằng nhất |
 
 > [!IMPORTANT]
-> Không có "nơi lưu hoàn hảo" — chỉ có <strong>tổ hợp phòng thủ</strong>. Pattern chuẩn: <strong>access ở memory + refresh ở cookie HttpOnly SameSite=Lax + CSRF double-submit token + CSP header</strong>. Mỗi lớp chống một họ tấn công, cộng dồn mới an toàn. Đọc phân tích sâu từng họ: <a href="/security/xss-csrf-token-theft/">xss-csrf-token-theft</a>.
+> Không có "nơi lưu hoàn hảo" — chỉ có <strong>tổ hợp phòng thủ</strong>. Với BFF, <strong>giữ OAuth token ở server, dùng cookie phiên HttpOnly và bảo vệ CSRF</strong>. CSP là một lớp giảm rủi ro XSS, không thay thế encode/sanitize đúng ngữ cảnh. Mỗi lớp chống một họ tấn công, cộng dồn mới an toàn. Đọc phân tích sâu từng họ: <a href="/security/xss-csrf-token-theft/">xss-csrf-token-theft</a>.
 
 ### 8.2. Checklist phòng thủ nhiều lớp
 
-```diagram
-   Lớp 1 — TOKEN STORAGE (chống XSS đọc)
-     • access token: memory (không localStorage)
-     • refresh token: cookie HttpOnly + Secure + SameSite
-     • KHÔNG bao giờ token trong URL (log/referrer lộ)
-
-   Lớp 2 — COOKIE FLAGS (chống rò rỉ / CSRF)
-     • HttpOnly: JS không đọc được
-     • Secure: chỉ gửi qua HTTPS
-     • SameSite=Lax (hoặc Strict nếu không cần OAuth redirect)
-     • __Host- prefix: chặn subdomain ghi đè cookie
-
-   Lớp 3 — CSRF TOKEN (chống CSRF khi dùng cookie)
-     • double-submit: CSRF token trong cookie non-HttpOnly + header
-     • server check header == cookie
-     • hoặc synchronizer token (lưu server-side)
-
-   Lớp 4 — CSP HEADER (chống XSS xuất hiện)
-     • Content-Security-Policy: chặn inline script, whitelist domain
-     • giảm diện XSS ngay từ đầu
-
-   Lớp 5 — TOKEN HYGIENE (giảm thiệt hại nếu lộ)
-     • access token ngắn (5-15')
-     • refresh token rotation + reuse detection
-     • IP / device binding cho refresh (tùy)
-```
+- **Token:** Chỉ lưu ở session store BFF, không ghi log hay đưa token vào URL.
+- **Cookie phiên:** Dùng `Secure`, `HttpOnly` và `SameSite` phù hợp với callback OAuth.
+- **CSRF:** Với thao tác ghi, kiểm `Origin` và dùng synchronizer token hoặc signed double-submit ràng buộc với phiên.
+- **XSS:** Encode/sanitize theo ngữ cảnh; dùng CSP như một lớp bổ sung.
+- **Vòng đời:** Giới hạn TTL, xử lý rotation/reuse theo policy của issuer và vô hiệu phiên khi logout.
 
 <Callout title="__Host- prefix — chi tiết nhỏ nhưng quan trọng">
-Cookie có tiền tố <code>__Host-</code> ép trình duyệt: cookie phải có <code>Secure</code>, <code>Path=/</code>, <code>SameSite</code>, và <strong>chỉ được set từ cùng domain</strong> (không phải subdomain). Điều này chặn tấn công cookie injection từ subdomain bị compromise. Đặt tên cookie phiên là <code>__Host-session</code> thay vì <code>session</code> là một phòng thủ miễn phí mạnh. Xem: <a href="/implementation/http-transport-and-storage/">http-transport-and-storage</a>.
+Cookie có tiền tố <code>__Host-</code> ép trình duyệt: cookie phải được đặt từ origin bảo mật, có <code>Secure</code>, <code>Path=/</code> và không có thuộc tính <code>Domain</code>. <code>HttpOnly</code> và <code>SameSite</code> là các thuộc tính riêng cần cấu hình. Điều này chặn tấn công cookie injection từ subdomain bị compromise. Đặt tên cookie phiên là <code>__Host-session</code> thay vì <code>session</code> là một phòng thủ miễn phí mạnh. Xem: <a href="/implementation/http-transport-and-storage/">http-transport-and-storage</a>.
 </Callout>
 
 ---
 
 ## 9. Code thực chiến — BFF pattern
 
-Mẫu BFF tối giản bằng Express/Node. BFF làm ba việc: (1) nhận login, đổi lấy token từ auth server; (2) giữ token ở RAM, cấp cookie session cho browser; (3) proxy mọi `/api/*` request, đính Bearer token server-side.
+Đoạn minh họa bắt đầu ở callback của BFF; đây không phải app chạy độc lập. `oidc.completeLogin` và `sessions.create` là giao diện của hai thành phần bạn phải cung cấp. Dùng thư viện OIDC để quản lý lượt đăng nhập, đối chiếu `state`, đổi code với PKCE và kiểm ID token; không tự nhận mật khẩu người dùng tại BFF.
 
-```typescript
-// bff.ts — Backend-For-Frontend tối giản
-// Token KHÔNG bao giờ gửi về browser; giao tiếp qua cookie HttpOnly
-
-import express from 'express';
-import cookieParser from 'cookie-parser';
-import crypto from 'crypto';
-
-const app = express();
-app.use(cookieParser());
-app.use(express.json());
-
-// In-memory session store (production: Redis, TTL = refresh token lifetime)
-// Map: sessionId -> { accessToken, refreshToken, userId, expiresAt }
-const sessions = new Map<string, Session>();
-
-interface Session {
-  accessToken: string;
-  refreshToken: string;
-  userId: string;
-  expiresAt: number; // khi access token hết hạn
-}
-
-// Cookie options — HttpOnly + Secure + SameSite + __Host- prefix
-const SESSION_COOKIE = '__Host-session';
-const cookieOpts = {
-  httpOnly: true,      // ★ JS không đọc được → chặn XSS
-  secure: true,        // ★ chỉ HTTPS
-  sameSite: 'lax' as const, // chặn CSRF cross-site (vẫn cho OAuth redirect)
-  path: '/',
-  maxAge: 8 * 60 * 60 * 1000, // 8h — bằng tuổi refresh token
-};
-
-// ─── LOGIN ───────────────────────────────────────────────
-app.post('/auth/login', async (req, res) => {
-  const { email, password } = req.body;
-
-  // 1. Đổi credentials lấy token từ Auth Server (OAuth password grant)
-  //    ★ Token nhận ở BFF, KHÔNG bao giờ về browser
-  const tokenRes = await fetch('https://auth.example.com/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      grant_type: 'password',
-      username: email,
-      password,
-      client_id: process.env.CLIENT_ID,
-      client_secret: process.env.CLIENT_SECRET, // BFF giữ secret, SPA không thấy
-    }),
-  });
-
-  if (!tokenRes.ok) return res.status(401).json({ error: 'invalid_credentials' });
-
-  const { access_token, refresh_token } = await tokenRes.json();
-
-  // 2. Tạo phiên BFF, giữ token ở SERVER
-  const sessionId = crypto.randomUUID();
-  sessions.set(sessionId, {
-    accessToken: access_token,
-    refreshToken: refresh_token,
-    userId: email,
-    expiresAt: Date.now() + 15 * 60 * 1000, // access token 15'
-  });
-
-  // 3. Set cookie HttpOnly cho browser — chỉ session_id mù
-  res.cookie(SESSION_COOKIE, sessionId, cookieOpts);
-  res.json({ ok: true, user: email });
-});
-
-// ─── API PROXY ───────────────────────────────────────────
-// SPA gọi /api/* → BFF đính Bearer từ session → forward tới Backend API
-app.use('/api', async (req, res) => {
-  const sessionId = req.cookies[SESSION_COOKIE];
-  const session = sessions.get(sessionId);
-
-  if (!session) return res.status(401).json({ error: 'no_session' });
-
-  // ★ Silent refresh: nếu access hết hạn, dùng refresh lấy mới (SPA vô tri)
-  let accessToken = session.accessToken;
-  if (Date.now() > session.expiresAt) {
-    accessToken = await refreshIfNeeded(session);
-    if (!accessToken) {
-      sessions.delete(sessionId);
-      res.clearCookie(SESSION_COOKIE);
-      return res.status(401).json({ error: 'session_expired' });
-    }
-  }
-
-  // Forward tới Backend API, đính Bearer (server-to-server)
-  const apiRes = await fetch(`https://api.example.com${req.originalUrl}`, {
-    method: req.method,
-    headers: {
-      Authorization: `Bearer ${accessToken}`, // ★ BFF thêm, SPA không thấy
-      'Content-Type': 'application/json',
-    },
-    body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body),
-  });
-
-  res.status(apiRes.status).json(await apiRes.json());
-});
-
-// ─── LOGOUT ──────────────────────────────────────────────
-app.post('/auth/logout', async (req, res) => {
-  const sessionId = req.cookies[SESSION_COOKIE];
-  const session = sessions.get(sessionId);
-
-  if (session) {
-    // ★ Thu hồi refresh token ở Auth Server (chân server-side)
-    await fetch('https://auth.example.com/oauth/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        token: session.refreshToken,
-        client_id: process.env.CLIENT_ID!,
-        client_secret: process.env.CLIENT_SECRET!,
-      }),
-    });
-    sessions.delete(sessionId); // xóa khỏi RAM
-  }
-
-  res.clearCookie(SESSION_COOKIE); // xóa cookie browser
-  res.json({ ok: true });
-});
-
-async function refreshIfNeeded(session: Session): Promise<string | null> {
-  // Dùng refresh_token lấy access mới; nếu fail → return null (session chết)
-  const res = await fetch('https://auth.example.com/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      grant_type: 'refresh_token',
-      refresh_token: session.refreshToken,
-      client_id: process.env.CLIENT_ID,
-      client_secret: process.env.CLIENT_SECRET,
-    }),
-  });
-  if (!res.ok) return null;
-  const tokens = await res.json();
-  session.accessToken = tokens.access_token;
-  session.refreshToken = tokens.refresh_token; // ★ rotation: refresh mới mỗi lần
-  session.expiresAt = Date.now() + 15 * 60 * 1000;
-  return tokens.access_token;
-}
-
-app.listen(3000);
+```code-walkthrough
+title: Callback BFF chỉ trả cookie phiên
+language: typescript
+snapshots:
+  - id: callback
+    title: bff-callback.ts
+    code: |-
+      app.get('/auth/callback', async (req, res) => {
+        const login = await oidc.completeLogin(req);
+        const sessionId = await sessions.create({
+          subject: login.subject,
+          accessToken: login.accessToken,
+          refreshToken: login.refreshToken,
+          accessExpiresAt: login.accessExpiresAt,
+        });
+        res.cookie('__Host-session', sessionId, {
+          secure: true, httpOnly: true, sameSite: 'lax', path: '/',
+        });
+        res.redirect(303, '/dashboard');
+      });
+steps:
+  - id: validate
+    title: Xác minh callback trước khi tạo phiên
+    snapshot: callback
+    description: Thư viện phải từ chối nếu callback không khớp lượt đăng nhập đã khởi tạo. Chỉ dùng danh tính đã được xác minh.
+    ranges: [[1, 2]]
+  - id: store
+    title: Lưu token ở server
+    snapshot: callback
+    description: Store sinh ID ngẫu nhiên cho phiên mới, đặt TTL và giữ token phía server. Thời hạn access token lấy từ issuer, không theo một số phút hardcode ở BFF.
+    ranges: [[3, 8]]
+  - id: cookie
+    title: Gửi session ID, không gửi OAuth token
+    snapshot: callback
+    description: Browser chỉ nhận session ID opaque. BFF tra phiên và thêm Bearer header khi gọi một API upstream đã cấu hình.
+    ranges: [[9, 12]]
 ```
 
-<Callout type="warn" title="Code minh hoạ — production cần thêm">
-Đoạn code trên là khung tối giản. Production cần thêm: <strong>CSRF token</strong> (vì dùng cookie), <strong>rate limiting</strong> cho /auth/login, <strong>audit log</strong> (ai login/logout khi nào), <strong>Redis</strong> thay Map (TTL tự xoá, multi-instance BFF), <strong>hỗ trợ OAuth Authorization Code + PKCE</strong> (an toàn hơn password grant), <strong>IP / device binding</strong> cho refresh token, và xử lý <strong>refresh reuse detection</strong> (refresh cũ xuất hiện → thu hồi toàn bộ). Nguyên tắc: BFF là ranh giới tin cậy duy nhất giữa browser (không tin) và API (tin).
-</Callout>
-
-Chi tiết triển khai client-side (interceptor, silent refresh, multi-tab sync): [spa-and-mobile-auth](/implementation/spa-and-mobile-auth/).
+Khi làm thật, cần giới hạn upstream, kiểm quyền theo route, chống CSRF, xử lý refresh đồng thời và thu hồi phiên phía server khi logout. Nếu provider revoke lỗi, vẫn vô hiệu phiên cục bộ và xử lý lỗi revoke theo policy; đừng gọi đó là thu hồi OAuth thành công. Xem [OAuth2 & OIDC](/implementation/oauth2-oidc-integration/) để đối chiếu vai trò của từng thông điệp.
 
 ---
 
@@ -659,18 +371,18 @@ Web app cần auth. Hai lựa chọn chính: (A) SPA giữ token trong `localSto
 | Chống XSS đọc token | ❌ Kém | ✅ Mạnh |
 | Chống CSRF | ✅ (Bearer) | ⚠️ Cần CSRF token |
 | Silent refresh | Client tự lo | BFF lo, SPA vô tri |
-| Secret quản lý | ❌ SPA phải giữ client_secret (lộ) | ✅ BFF giữ secret |
+| Secret quản lý | Public client không giữ được client_secret | ✅ BFF giữ secret |
 | Mobile app dùng chung | ❌ Phải redesign | ⚠️ Có thể, cần endpoint riêng |
 
 **Consequences:**
 
-- ✅ **Token không bao giờ chạm trình duyệt** — XSS vô hiệu với token theft
+- ✅ **Token không bao giờ chạm trình duyệt** — giảm nguy cơ lộ OAuth token, không vô hiệu hóa XSS
 - ✅ **Secret ở server** — `client_secret` không lộ cho SPA (SPA localStorage ai cũng đọc được)
 - ✅ **Silent refresh trong suốt** — SPA không cần logic refresh phức tạp
 - ✅ **Centralized auth logic** — đổi token strategy một chỗ, không phải sửa từng component
 - ❌ **Thêm một lớp server** — chi phí vận hành, một điểm cần deploy/monitor
 - ❌ **Cần CSRF protection** — cookie mở ra CSRF, phải thêm SameSite + CSRF token
-- ❌ **Latency thêm** — thêm một hop (browser → BFF → API), thường +20-50ms
+- ❌ **Latency thêm** — thêm một hop (browser → BFF → API); mức tăng cần đo trong hệ thống của bạn
 - ❌ **Mobile app không dùng chung trực tiếp** — native app không có cookie, cần endpoint riêng hoặc OAuth trực tiếp
 
 > [!NOTE]
@@ -700,7 +412,7 @@ Web app cần auth. Hai lựa chọn chính: (A) SPA giữ token trong `localSto
 ```text
 SAI:  localStorage.setItem('access_token', jwt)
       → XSS đọc được → ăn trộm phiên
-ĐÚNG: access ở memory (hoặc BFF RAM), refresh ở cookie HttpOnly
+ĐÚNG trong mẫu BFF: giữ cả hai token ở session store phía server
 ```
 
 ### 11.2. ❌ Logout chỉ xóa client-side
@@ -764,34 +476,7 @@ SAI:  dùng 1 JWT dài hạn cho cả gọi API lẫn gia hạn
 
 **Web app login = chọn kiến trúc đúng + tách hai loại token + phòng cả XSS lẫn CSRF.**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│           WEB APP LOGIN — CHEAT SHEET                              │
-│                                                                    │
-│  Kiến trúc khuyến nghị: BFF (Backend-For-Frontend)                 │
-│     • token không bao giờ chạm trình duyệt                         │
-│     • SPA giao tiếp qua cookie HttpOnly session                    │
-│     • BFF giữ token ở RAM, đính Bearer khi gọi API                 │
-│                                                                    │
-│  Token storage:                                                    │
-│     • access token  → memory (BFF RAM, không localStorage)         │
-│     • refresh token → cookie HttpOnly + Secure + SameSite          │
-│                                                                    │
-│  Tuổi thọ:                                                         │
-│     • access = 15 phút (stateless, cửa sổ thiệt hại nhỏ)           │
-│     • refresh = 8h (stateful, rotation + reuse detection)          │
-│                                                                    │
-│  Phòng thủ:                                                        │
-│     • XSS:   token nơi JS không đọc (httpOnly / BFF RAM)           │
-│     • CSRF:  SameSite=Lax + CSRF double-submit token               │
-│     • Cookie: __Host- prefix, Secure, HttpOnly, Path=/             │
-│     • CSP:   chặn inline script, whitelist domain                  │
-│                                                                    │
-│  Logout đầy đủ (hai chân):                                         │
-│     1. Revoke refresh_token ở server (POST /revoke)                │
-│     2. Xóa cookie + session client + redirect                      │
-╰────────────────────────────────────────────────────────────────────╯
-```
+Trình duyệt giữ cookie phiên, BFF giữ hai token và dùng mỗi token đúng ở endpoint của nó. Logout phải vô hiệu phiên server; access token đã cấp có thể còn hiệu lực đến `exp` nếu API không kiểm trạng thái thu hồi.
 
 **6 nguyên tắc bất di bất dịch:**
 
@@ -799,7 +484,7 @@ SAI:  dùng 1 JWT dài hạn cho cả gọi API lẫn gia hạn
 |---|-----------|--------|
 | 1 | **Token không bao giờ trong localStorage** | XSS đọc được = ăn trộm phiên |
 | 2 | **Tách access (ngắn) khỏi refresh (dài)** | Lộ access ít hại, refresh có rotation |
-| 3 | **Refresh ở cookie HttpOnly, access ở memory** | JS không đọc refresh; access gửi nhiều nên phải dễ đổi |
+| 3 | **BFF giữ access và refresh token** | Browser chỉ nhận session ID qua cookie HttpOnly |
 | 4 | **Logout = revoke server + xóa client** | Chỉ xóa client để lại token sống cho kẻ trộm |
 | 5 | **Cookie đủ flags + CSRF token** | httpOnly chặn XSS, SameSite+CSRF chặn CSRF |
 | 6 | **BFF giữ secret, SPA không thấy** | SPA không thể giữ bí mật, mọi secret phải ở server |

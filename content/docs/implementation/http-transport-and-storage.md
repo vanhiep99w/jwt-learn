@@ -3,8 +3,6 @@ title: "HTTP Transport & Storage"
 description: "Mổ xẻ chi tiết cách truyền và lưu JWT đúng chuẩn: vòng đời token trên đường truyền, Authorization Bearer vs cookie, cookie HttpOnly+Secure+SameSite + tiền tố __Host-/__Secure-, vì sao KHÔNG để token trên URL, mô hình mối đe dọa XSS vs CSRF (kèm phòng thủ double-submit/synchronizer), ma trận nơi lưu, mẫu access-ở-memory + refresh-ở-cookie, CORS cross-origin, mobile Keychain/Keystore, ca sự cố thực tế, anti-patterns và checklist."
 ---
 
-# HTTP Transport & Storage
-
 ## Mục lục
 
 - [1. Token đã ký rồi — sao vẫn phải lo truyền và lưu?](#1-token-đã-ký-rồi--sao-vẫn-phải-lo-truyền-và-lưu)
@@ -57,24 +55,20 @@ Cả ba đều không liên quan gì tới ký/verify. Chúng thuộc về *truy
 
 ## 2. Tổng quan: vòng đời token trên đường truyền
 
-```diagram
-╭───────────────────────────────────────────────────────────────────────────╮
-│                  VÒNG ĐỜI TOKEN — TỪ SERVER ĐẾN REQUEST KẾ TIẾP             │
-│                                                                             │
-│   [1] CẤP                [2] TRUYỀN VỀ           [3] LƯU                     │
-│   server issue           Set-Cookie / body       memory? cookie? store?     │
-│   access + refresh  ──▶  qua HTTPS          ──▶   (mục 9, 10)                │
-│                              │                        │                      │
-│                          rò nếu HTTP/URL          rò nếu XSS đọc được        │
-│                                                       │                      │
-│   [5] VERIFY        ◀──  [4] GỬI LẠI mỗi request ◀────┘                      │
-│   (doc khác)             Authorization / Cookie                             │
-│                              │                                              │
-│                          rò nếu log/Referer/proxy cắt                       │
-╰───────────────────────────────────────────────────────────────────────────╯
+```d2 title="Token đi từ issuer tới API như thế nào?"
+direction: right
+issue: Issuer cấp token
+receive: Client nhận qua HTTPS
+store: Lưu theo mô hình client
+send: Gửi qua Authorization hoặc Cookie
+verify: API xác thực và kiểm quyền
+issue -> receive: JSON hoặc Set-Cookie
+receive -> store
+store -> send: Không đưa token vào URL hay log
+send -> verify
 ```
 
-Mỗi mũi tên là một cơ hội rò rỉ. Doc đi theo đúng thứ tự đó: *truyền* (mục 4–7) trước, *lưu* (mục 9–12) sau, và xuyên suốt là hai mối đe dọa XSS/CSRF (mục 8).
+Bảo vệ đường truyền bằng TLS không thay thế việc chọn nơi lưu an toàn và lọc token khỏi log. Doc đi theo đúng thứ tự đó: *truyền* (mục 4–7) trước, *lưu* (mục 9–12) sau, và xuyên suốt là hai mối đe dọa XSS/CSRF (mục 8).
 
 > [!IMPORTANT]
 > "Truyền" và "lưu" là **hai quyết định khác nhau**, đừng gộp. *Truyền* quyết định token đi qua header hay cookie (ảnh hưởng CSRF, CORS). *Lưu* quyết định token nằm ở memory/cookie/storage (ảnh hưởng XSS, mất khi reload). Một mẫu an toàn phổ biến kết hợp cả hai: **access token gửi qua `Authorization` + lưu ở memory**, còn **refresh token lưu+gửi qua cookie `HttpOnly`**.
@@ -390,19 +384,18 @@ function checkCsrf(req, res, next) {
 
 Đây là mẫu cân bằng tốt nhất giữa an toàn (XSS/CSRF) và trải nghiệm cho web SPA:
 
-```mermaid
-sequenceDiagram
-    participant B as Browser (SPA)
-    participant A as Auth/API server
-    B->>A: POST /login (credentials)
-    A-->>B: access (body JSON) + refresh (Set-Cookie HttpOnly)
-    Note over B: access lưu ở BIẾN JS (memory), KHÔNG localStorage
-    B->>A: GET /orders  (Authorization: Bearer access)
-    A-->>B: 200 data
-    Note over B: reload trang → access trong memory MẤT
-    B->>A: POST /auth/refresh  (cookie refresh tự gửi)
-    A-->>B: access MỚI (body) + refresh mới (Set-Cookie, rotation)
-    Note over B: tiếp tục với access mới
+```d2 title="SPA gọi API rồi xin access token mới sau reload"
+shape: sequence_diagram
+browser: "Browser (SPA)"
+server: "Auth/API Server"
+browser -> server: "POST /login — xác thực"
+server -> browser: "Access token trong JSON; refresh token qua Set-Cookie" {style.stroke-dash: 4}
+browser."Giữ access token trong memory"
+browser -> server: "GET /orders — Authorization Bearer"
+server -> browser: "200 OK" {style.stroke-dash: 4}
+browser."Sau reload, access token trong memory mất"
+browser -> server: "POST /auth/refresh — cookie đi kèm nếu policy cho phép"
+server -> browser: "Access token mới và cookie refresh đã xoay" {style.stroke-dash: 4}
 ```
 
 ```javascript

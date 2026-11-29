@@ -3,8 +3,6 @@ title: "Header, Payload, Signature — Ba Phần, Ba Vai Trò"
 description: "Hiểu cấu trúc JWT qua lăng kính niềm tin: Header khai báo thuật toán, Payload tuyên bố thông tin, Signature đóng dấu chứng minh không bị giả. Văn phong đời thường, analogy phong bì & con dấu sáp, kèm bảng phân quyền ai đọc được phần nào và hai sai lầm chết người khi đọc JWT."
 ---
 
-# Header, Payload, Signature — Ba Phần, Ba Vai Trò
-
 ## Mục lục
 
 - [Câu chuyện mở đầu: một phong bì và ba câu hỏi](#1-câu-chuyện-mở-đầu-một-phong-bì-và-ba-câu-hỏi)
@@ -61,17 +59,15 @@ Trong doc này, ta sẽ đi từng phần: nó chứa gì, ai tạo ra nó, ai �
 
 ## 2. Nhìn từ xa: ba phần, hai dấu chấm, một niềm tin
 
-Mọi JWT (dạng compact — dạng phổ biến nhất) đều có đúng một hình thái:
+Một JWT được ký dưới dạng JWS Compact có ba phần:
 
 ```text
 Header.Payload.Signature
-   │      │        │
-   │      │        └── Con dấu: chứng minh token không bị giả
-   │      └─────────── Lời tuyên bố: user là ai, quyền gì, hết hạn khi nào
-   └────────────────── Khai báo: đây là JWT, ký bằng thuật toán nào
 ```
 
-Hai dấu chấm `.` chia chuỗi thành đúng ba mảnh. Quy tắc này cố định — không phải quy ước đẹp đẽ mà là **yêu cầu kỹ thuật** cứng trong RFC 7519:
+`Header` mang metadata, `Payload` chứa claims, còn `Signature` cho phép verifier kiểm tra tính toàn vẹn của hai phần đầu.
+
+Hai dấu chấm `.` chia chuỗi thành đúng ba mảnh. Quy tắc này cố định — không phải quy ước đẹp đẽ mà là **yêu cầu kỹ thuật** của [JWS Compact (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515#section-3.1):
 
 ```diagram
   eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9   ← Phần 1 (Header)
@@ -82,7 +78,7 @@ Hai dấu chấm `.` chia chuỗi thành đúng ba mảnh. Quy tắc này cố �
 ```
 
 <Callout title="Đếm dấu chấm để nhận biết JWT">
-Mẹo nhanh khi debug: **một JWT hợp lệ luôn có đúng 2 dấu chấm, chia ra 3 phần**. Nhìn thấy 1 dấu chấm → không phải JWT compact. Nhìn thấy 3 dấu chấm → có thể là JWT dạng khác (JWE có 5 phần, 4 dấu chấm). Đếm dấu chấm là cách phân biệt JWS (token thường) và JWE (token mã hoá) nhanh nhất bằng mắt thường.
+Khi debug, **2 dấu chấm** gợi ý JWS Compact, **4 dấu chấm** gợi ý JWE Compact. Đây chỉ là kiểm tra định dạng, không chứng minh token hợp lệ.
 </Callout>
 
 ### 2.1. Mỗi phần là một "JSON đã được đóng gói", không phải text ngẫu nhiên

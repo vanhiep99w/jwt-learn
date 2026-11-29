@@ -150,20 +150,19 @@ QUAN HỆ:
 
 ## 5. Vòng đời một JWT — từ cấp tới hết hạn
 
-```mermaid
-sequenceDiagram
-    participant U as Client
-    participant A as Auth server
-    participant R as Resource API
-    U->>A: 1. login (user/pass)
-    A->>A: 2. xác thực + KÝ JWT {sub, role, exp}
-    A-->>U: 3. trả access JWT (+ refresh token)
-    U->>R: 4. request kèm Bearer JWT
-    R->>R: 5. VERIFY chữ ký + exp + aud (cục bộ)
-    R-->>U: 6. trả dữ liệu (nếu hợp lệ)
-    Note over U,R: ... token dùng tới khi exp ...
-    U->>A: 7. exp gần hết → dùng refresh token
-    A-->>U: 8. cấp access JWT mới
+```d2 title="Một vòng đời access JWT"
+shape: sequence_diagram
+client: "Client"
+issuer: "Auth Server"
+api: "Resource API"
+client -> issuer: "Đăng nhập"
+issuer."Xác thực và ký access JWT"
+issuer -> client: "Access JWT, có thể kèm refresh token" {style.stroke-dash: 4}
+client -> api: "Request với Bearer JWT"
+api."Kiểm chữ ký, issuer, audience và thời hạn, rồi kiểm quyền"
+api -> client: "Trả dữ liệu nếu được phép" {style.stroke-dash: 4}
+client -> issuer: "Xin access token mới bằng refresh token, nếu có"
+issuer -> client: "Access token mới nếu phiên còn hiệu lực" {style.stroke-dash: 4}
 ```
 
 ```

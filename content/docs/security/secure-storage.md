@@ -173,14 +173,20 @@ Trục thời gian khi user F5:
      dùng nó "bơm" lại access. Chỉ chớp nhoáng không có access (t1→t3).
 ```
 
-```mermaid
-flowchart TD
-    R[App khởi động / reload] --> M{accessToken trong memory?}
-    M -->|có| U[Dùng bình thường]
-    M -->|không| S[POST /token<br/>cookie refresh tự gửi]
-    S --> OK{refresh còn hợp lệ?}
-    OK -->|có| A[Nhận access mới → vào app]
-    OK -->|không| L[Điều hướng đăng nhập]
+```d2 title="Khôi phục phiên SPA mà không dùng localStorage"
+direction: down
+boot: App khởi động hoặc reload
+memory: Có access token còn hạn trong memory? {shape: diamond}
+request: Dùng access token gọi API
+refresh: Gọi refresh endpoint, cookie đi kèm theo policy
+valid: Phiên refresh còn hiệu lực? {shape: diamond}
+login: Yêu cầu đăng nhập
+boot -> memory
+memory -> request: Có
+memory -> refresh: Không
+refresh -> valid
+valid -> request: Có, lưu access token mới vào memory
+valid -> login: Không
 ```
 
 > [!NOTE]

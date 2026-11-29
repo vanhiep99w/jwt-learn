@@ -76,26 +76,24 @@ Người ta hay học bảo mật JWT theo kiểu "danh sách lỗ hổng": `alg
 
 Threat thường nảy sinh ở **ranh giới tin cậy** (trust boundary) — nơi dữ liệu vượt từ vùng kiểm soát này sang vùng khác.
 
-```mermaid
-flowchart LR
-    subgraph Untrusted[Vùng KHÔNG tin cậy]
-        B[Trình duyệt / Mobile<br/>giữ access + refresh]
-    end
-    subgraph Edge[Ranh giới: mạng công cộng]
-        N[Internet / proxy / CDN]
-    end
-    subgraph Trusted[Vùng tin cậy server]
-        A[Auth Server<br/>giữ KHÓA KÝ]
-        R[Resource Servers<br/>verify token]
-        S[(Refresh Store)]
-        K[(Key Store / KMS)]
-    end
-    B -->|"① đăng nhập (creds)"| N --> A
-    A -->|"② trả token"| N --> B
-    B -->|"③ Bearer token"| N --> R
-    A --- K
-    A --- S
-    R -.->|"④ JWKS public key"| A
+```d2 title="Ranh giới tin cậy và nơi giữ khóa ký"
+direction: right
+client: Trình duyệt hoặc app
+edge: Internet / Proxy / CDN
+server: Hệ thống phía server {
+  issuer: Auth Server
+  resource: Resource API
+  sessions: Refresh Store {shape: cylinder}
+  keys: Key Store / KMS
+}
+client -> edge: Request qua TLS
+edge -> server.issuer: Đăng nhập hoặc refresh
+server.issuer -> edge: Trả token qua TLS
+edge -> client: Chuyển phản hồi
+edge -> server.resource: Request mang Bearer token
+server.issuer -> server.sessions: Kiểm tra phiên
+server.issuer -> server.keys: Ký token
+server.resource -> server.issuer: Lấy public keys từ JWKS tin cậy
 ```
 
 ```
@@ -337,13 +335,19 @@ TÀI SẢN ở luồng này:
         → cache JWKS + cooldown → chặn storm
 ```
 
-```mermaid
-flowchart LR
-    SPA[SPA] -->|"Bearer access JWT"| GW[API Gateway<br/>verify #1]
-    GW -->|"forward JWT"| PAY[payment-service<br/>verify #2: aud, sub]
-    PAY --> DB[(ghi giao dịch<br/>log jti/sub/ip/amount)]
-    ATT[attacker mạng nội bộ] -.->|"gọi thẳng, bỏ qua GW"| PAY
-    PAY -.->|"verify #2 chặn"| ATT
+```d2 title="Payment Service kiểm tra độc lập, không tin chỉ vì nằm sau Gateway"
+direction: right
+client: Client
+gateway: Gateway kiểm token ở biên
+payment: Payment Service kiểm caller, token và quyền
+policy: Token và quyền hợp lệ? {shape: diamond}
+ledger: Ghi giao dịch được phép
+reject: Từ chối trước khi ghi
+client -> gateway: Bearer access token
+gateway -> payment: Token dành cho Payment
+payment -> policy
+policy -> ledger: Có
+policy -> reject: Không
 ```
 
 > [!IMPORTANT]

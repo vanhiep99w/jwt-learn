@@ -46,11 +46,13 @@ description: "Chiến lược migrate hệ JWT đang chạy mà không downtime:
 
 Ba giai đoạn lặp lại cho mọi loại migration:
 
-```mermaid
-flowchart LR
-    A["Giai đoạn 1: MỞ RỘNG<br/>verifier chấp nhận<br/>CŨ + MỚI"] --> B["Giai đoạn 2: CHUYỂN<br/>issuer/client phát hành<br/>theo cách MỚI"]
-    B --> C["Giai đoạn 3: THU HẸP<br/>khi CŨ hết hạn/biến mất<br/>→ gỡ đường CŨ"]
-    C --> D["Hoàn tất:<br/>chỉ còn MỚI"]
+```d2 title="Mở rộng, chuyển đổi, thu hẹp"
+direction: right
+expand: Verifier chấp nhận cả cũ và mới
+switch: Issuer hoặc client chuyển sang cách mới
+contract: Gỡ đường cũ sau khi hết phụ thuộc
+expand -> switch: Kiểm tra tương thích trước khi đổi
+switch -> contract: Chờ token cũ hết hạn và theo dõi lỗi
 ```
 
 | Giai đoạn | Verifier | Issuer/Client | Theo dõi |
@@ -199,19 +201,17 @@ Trong cửa sổ chấp nhận cả <code>RS256</code> lẫn <code>HS256</code>,
 
 Xoay khóa định kỳ hoặc khẩn cấp (nghi lộ) dùng **overlap window** qua `kid`:
 
-```mermaid
-sequenceDiagram
-    participant I as Issuer
-    participant J as JWKS endpoint
-    participant V as Verifier
-    Note over I,V: B1 — thêm khóa MỚI song song
-    I->>J: publish public key MỚI (kid=k2) + GIỮ cũ (kid=k1)
-    V->>J: refetch JWKS → biết cả k1, k2
-    Note over I,V: B2 — issuer ký bằng khóa MỚI
-    I->>I: ký token mới với kid=k2
-    Note over I,V: B3 — token cũ (k1) hết hạn dần
-    Note over I,V: B4 — gỡ khóa cũ
-    I->>J: xóa k1 khỏi JWKS
+```d2 title="Xoay khóa với hai public key cùng tồn tại"
+shape: sequence_diagram
+issuer: "Issuer"
+jwks: "JWKS Endpoint"
+api: "Verifier"
+issuer -> jwks: "Công bố k2, giữ public key k1"
+api -> jwks: "Tải lại JWKS"
+jwks -> api: "k1 và k2" {style.stroke-dash: 4}
+issuer."Bắt đầu ký token mới bằng k2"
+api."Verify k1 và k2 khi token cũ còn hiệu lực"
+issuer -> jwks: "Gỡ k1 sau expiry và leeway của token cuối cùng"
 ```
 
 ```diagram

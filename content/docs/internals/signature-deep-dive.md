@@ -3,8 +3,6 @@ title: "Chữ ký số JWT — Deep Dive"
 description: "Mổ xẻ chi tiết cách JWT được ký và verify ở tầng byte — signing input, base64url, HMAC-SHA256 (ipad/opad), RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA (r, s), EdDSA. Kèm so sánh thuật toán, constant-time compare, code Node.js và anti-patterns."
 ---
 
-# Chữ ký số JWT — Deep Dive
-
 ## Mục lục
 
 - [Chữ ký JWT bảo vệ điều gì — và không bảo vệ điều gì](#1-chữ-ký-jwt-bảo-vệ-điều-gì--và-không-bảo-vệ-điều-gì)
@@ -53,13 +51,18 @@ Trong doc này, ta mổ xẻ từng lớp: từ chuỗi byte đầu vào, qua HM
 
 Một JWT ký (JWS — JSON Web Signature, dạng compact) gồm **3 phần** nối bằng dấu chấm:
 
-```diagram
-   header              payload                signature
-┌──────────────┐  ┌──────────────────┐  ┌──────────────────┐
-│ eyJhbG...VCJ9│ .│ eyJzdWIi...jJ9    │ .│ qFy...kZ4         │
-└──────────────┘  └──────────────────┘  └──────────────────┘
-       │                   │                     │
- base64url(JSON)     base64url(JSON)    base64url(raw signature bytes)
+```d2 title="JWS ký trên bytes của hai phần đã encode"
+direction: right
+header: Base64URL của protected header
+payload: Base64URL của payload
+input: ASCII của header.payload
+sign: Ký hoặc tính MAC bằng khóa ký
+signature: Base64URL của chữ ký hoặc MAC
+compact: header.payload.signature
+header -> input
+payload -> input
+input -> sign -> signature -> compact
+input -> compact: Giữ nguyên hai phần đầu
 ```
 
 Điểm mấu chốt nhất của toàn bộ doc nằm ở đây — **Signing Input** (RFC 7515 gọi là *JWS Signing Input*):

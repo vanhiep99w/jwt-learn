@@ -109,20 +109,18 @@ Nhiều tutorial bảo "lưu JWT vào localStorage" cho tiện. Nhưng <code>loc
 
 ## 4. SPA: mẫu access-ở-memory + refresh-ở-cookie
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant S as SPA (React/Vue)
-    participant A as Auth/API
-    U->>S: nhập credentials
-    S->>A: POST /login
-    A-->>S: { access } (body) + Set-Cookie refresh (HttpOnly)
-    Note over S: access lưu BIẾN JS, refresh nằm cookie JS không đọc
-    S->>A: GET /api/... (Authorization: Bearer access)
-    A-->>S: 200 data
-    Note over S: user F5 → access trong memory MẤT
-    S->>A: POST /auth/refresh (cookie tự gửi)
-    A-->>S: { access mới } + Set-Cookie refresh mới (rotation)
+```d2 title="SPA: tách access token trong memory khỏi refresh cookie"
+shape: sequence_diagram
+spa: "SPA"
+server: "Auth/API Server"
+spa -> server: "POST /login — xác thực"
+server -> spa: "Access token trong body; refresh token qua cookie HttpOnly" {style.stroke-dash: 4}
+spa."Giữ access token trong memory"
+spa -> server: "GET /api — Bearer access token"
+server -> spa: "200 OK" {style.stroke-dash: 4}
+spa."Reload làm mất access token trong memory"
+spa -> server: "POST /auth/refresh — gửi cookie theo cookie policy"
+server -> spa: "Access token mới và refresh cookie đã xoay" {style.stroke-dash: 4}
 ```
 
 ```javascript
@@ -391,17 +389,17 @@ Trên mobile, <b>đừng</b> lưu token vào <code>AsyncStorage</code> hay file 
 
 Khi SPA/mobile đăng nhập qua OAuth/OIDC, **bắt buộc dùng Authorization Code + PKCE** (không dùng Implicit flow đã lỗi thời). PKCE chống đánh cắp authorization code.
 
-```mermaid
-sequenceDiagram
-    participant C as Client (SPA/Mobile)
-    participant Z as Authorization Server
-    C->>C: tạo code_verifier (ngẫu nhiên) + code_challenge = SHA256(verifier)
-    C->>Z: /authorize?code_challenge=...&method=S256&state=...
-    Z-->>C: redirect kèm authorization code (+ state)
-    C->>C: kiểm state khớp (chống CSRF luồng OAuth)
-    C->>Z: /token (code + code_verifier)
-    Z->>Z: kiểm SHA256(verifier) == challenge đã nhận
-    Z-->>C: access + refresh token
+```d2 title="PKCE S256 ràng buộc code với client đã khởi tạo"
+shape: sequence_diagram
+app: "Client (SPA/Mobile)"
+issuer: "Authorization Server"
+app."Tạo verifier ngẫu nhiên; challenge = BASE64URL(SHA256(verifier))"
+app -> issuer: "/authorize — code_challenge, code_challenge_method=S256, state"
+issuer -> app: "Callback có authorization code và state" {style.stroke-dash: 4}
+app."Đối chiếu state"
+app -> issuer: "POST /token — code và verifier"
+issuer."Tính lại challenge và kiểm ràng buộc của code"
+issuer -> app: "Access token; refresh token nếu policy cấp" {style.stroke-dash: 4}
 ```
 
 ```javascript

@@ -3,8 +3,6 @@ title: "Chữ ký số (Digital Signature) — Deep Dive"
 description: "Nền tảng của mọi bảo mật JWT: chữ ký số là gì, vì sao KHÔNG phải mã hoá, cách ký/verify từng bước với hash + HMAC/RSA, vì sao đổi 1 bit làm chữ ký bét, tamper-evident vs tamper-proof, non-repudiation, và vì sao chữ ký là thứ duy nhất giữ token không bị giả. Kèm ví dụ tính tay với số nhỏ, code Node.js thuần, và anti-patterns."
 ---
 
-# Chữ ký số (Digital Signature) — Deep Dive
-
 ## Mục lục
 
 - [Chữ ký số bảo vệ điều gì — và không bảo vệ điều gì](#1-chữ-ký-số-bảo-vệ-điều-gì--và-không-bảo-vệ-điều-gì)
@@ -17,7 +15,7 @@ description: "Nền tảng của mọi bảo mật JWT: chữ ký số là gì, 
 - [Vì sao đổi 1 bit làm chữ ký bét — hiệu ứng avalanche](#8-vì-sao-đổi-1-bit-làm-chữ-ký-bét--hiệu-ứng-avalanche)
 - [Tamper-evident KHÔNG phải tamper-proof](#9-tamper-evident-không-phải-tamper-proof)
 - [Non-repudiation — ai cũng có thể ký, hay chỉ một người?](#10-non-repudiation--ai-cũng-có-thể-ký-hay-chỉ-một-người)
-- [Chữ ký vs MAC vs Mã hoá — bảng phân biệt cuối cùng](#11-chữ-ký-vs-mac-vs-mã-hoá--bảng-phan-biệt-cuối-cùng)
+- [Chữ ký vs MAC vs Mã hoá — bảng phân biệt cuối cùng](#11-chữ-ký-vs-mac-vs-mã-hoá--bảng-phân-biệt-cuối-cùng)
 - [Code thực chiến — ký/verify với crypto thuần](#12-code-thực-chiến--kýverify-với-crypto-thuần)
 - [Anti-patterns cần tránh](#13-anti-patterns-cần-tránh)
 - [Tóm tắt — Cheat sheet](#14-tóm-tắt--cheat-sheet)
@@ -62,13 +60,17 @@ Chữ ký số giải đúng ba bài toán mà JSON thường bất lực:
 
 Cột bên phải chính là chữ ký số mang lại. Ba khả năng đó — **toàn vẹn, xác thực nguồn, không thể chối bỏ** — là ba thuộc tính an ninh cốt lõi, mổ ở §3.
 
-```mermaid
-flowchart LR
-    A["Auth server<br/>có khóa K"] -->|Sign K, JSON| T["JWT = JSON + sig"]
-    T -->|"qua mạng<br/>(ai cũng thấy)"| C
-    C["Resource server<br/>có khóa verify"] -->|Verify K', JSON, sig| D{Khớp?}
-    D -->|Có| E["✓ Chấp nhận token"]
-    D -->|Không| F["✗ Reject: bị sửa hoặc giả mạo"]
+```d2 title="Chữ ký bảo vệ tính toàn vẹn, không giấu payload"
+direction: right
+issuer: Issuer ký JWS bằng khóa ký
+token: JWS chứa header, payload và chữ ký
+api: API verify bằng khóa đã cấu hình
+check: Chữ ký khớp? {shape: diamond}
+claims: Tiếp tục kiểm claims
+reject: Từ chối token
+issuer -> token -> api -> check
+check -> claims: Có
+check -> reject: Không
 ```
 
 Hộp công khai `JSON` đi trên đường truyền rõ ràng — chữ ký `sig` không giấu nội dung, nó chỉ **chứng minh nội dung không bị ai đụng và do đúng người phát**. Đây là điểm người mới hay nhầm: chữ ký không che giấu, nó *chống giả*.
@@ -266,24 +268,20 @@ ES256 (ECDSA) → 64 byte → nhỏ hơn, nhanh hơn, xem HMAC vs RSA vs ECDSA.
 
 Quy trình verify ở server (theo đúng chuẩn JWT):
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as Resource server
-    participant J as JWKS endpoint
-    C->>S: GET /api với Authorization: Bearer jwt
-    S->>S: Tách token thành 3 phần bằng dấu "."
-    S->>S: Đọc alg và kid từ HEADER
-    S->>J: Tải public key theo kid (nếu chưa cache)
-    J-->>S: public key RSA
-    S->>S: SHA-256(header + "." + payload)
-    S->>S: RSA-Verify(pubKey, hash, signature)
-    alt chữ ký KHỚP
-        S->>S: Kiểm tra exp, nbf, aud (xem Time-based Claims)
-        S-->>C: 200 OK + dữ liệu
-    else chữ ký KHÔNG khớp
-        S-->>C: 401 Unauthorized
-    end
+```d2 title="Kiểm chữ ký và claims là hai cửa riêng"
+direction: down
+request: Request có Bearer token
+header: Đọc alg và kid chưa được tin cậy
+key: Chọn khóa từ nguồn JWKS đã cấu hình
+check: Chữ ký hợp lệ? {shape: diamond}
+claims: Claims thỏa policy? {shape: diamond}
+authz: Tiếp tục kiểm quyền
+reject: 401 Unauthorized
+request -> header -> key -> check
+check -> claims: Có
+claims -> authz: Có
+check -> reject: Không
+claims -> reject: Không
 ```
 
 > [!WARNING]

@@ -182,16 +182,22 @@ REFRESH token → ALLOWLIST (phải có trong store mới được dùng)
    • reuse detection dựa trên việc tra allowlist (xem Access vs Refresh §6)
 ```
 
-```mermaid
-flowchart TD
-    A[Request kèm access token] --> V[Verify chữ ký + exp]
-    V --> D{jti trong DENYLIST?}
-    D -->|có| X[401 revoked]
-    D -->|không| OK[Cho qua API]
-    R[Refresh request] --> RV[Tra ALLOWLIST refresh store]
-    RV --> RC{có + chưa dùng?}
-    RC -->|có| RN[Rotate: cấp access mới]
-    RC -->|không| RX[401 / reuse → revoke family]
+```d2 title="Access denylist và refresh store kiểm hai việc khác nhau"
+direction: down
+access: Access request — kiểm chữ ký và claims
+jti: jti có trong denylist? {shape: diamond}
+allow: Tiếp tục kiểm quyền
+access_reject: 401 invalid_token
+refresh: Refresh request — tra refresh store
+active: Token còn hoạt động? {shape: diamond}
+rotate: Rotate refresh token và cấp access mới
+refresh_reject: Từ chối; nếu reuse thì thu hồi họ token
+access -> jti
+jti -> allow: Không
+jti -> access_reject: Có
+refresh -> active
+active -> rotate: Có
+active -> refresh_reject: Không
 ```
 
 > [!TIP]

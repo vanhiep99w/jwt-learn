@@ -3,8 +3,6 @@ title: "API Gateway Authentication"
 description: "API Gateway như biên xác thực siêu chi tiết: vì sao verify ở biên, offload khỏi service, mô hình tiêm header an toàn (strip input client TRƯỚC rồi tiêm SAU verify), JWKS cache + xoay khóa, rate limit theo subject, lỗi tin header giả mạo, cấu hình cụ thể Kong / Nginx (auth_request) / Envoy / AWS API Gateway, edge cases, anti-patterns và checklist."
 ---
 
-# API Gateway Authentication
-
 ## Mục lục
 
 - [1. Gateway verify JWT xong — rồi truyền danh tính cho service thế nào?](#1-gateway-verify-jwt-xong--rồi-truyền-danh-tính-cho-service-thế-nào)
@@ -52,21 +50,22 @@ Bài toán của doc này không phải "có nên verify ở gateway không" (c�
 
 ## 2. Tổng quan: gateway là biên tin cậy
 
-```diagram
-                         ┌──────────────────────────────────────────┐
-   Client (Bearer JWT)   │              API GATEWAY                  │
-   ───────────────────▶  │  1. STRIP mọi header X-User-*, X-Auth-*   │
-                         │     do client gửi (chống giả mạo)         │
-                         │  2. verify JWT (alg allowlist+iss+aud+exp) │
-                         │  3. TIÊM header từ claim đã verify         │
-                         │     X-User-Id, X-User-Scope (an toàn)      │
-                         │  4. rate limit theo sub; route             │
-                         └───────────────┬──────────────────────────┘
-                  thất bại → 401/403      │  (chỉ traffic đã verify đi qua)
-                                          ▼
-                              ┌─────────────────────┐
-                              │  service nội bộ      │  (vẫn nên verify lại — zero-trust)
-                              └─────────────────────┘
+```d2 title="Gateway xác minh trước khi chuyển danh tính xuống service"
+direction: down
+client: Client gửi Bearer token
+gateway: API Gateway {
+  strip: Loại header danh tính do client gửi
+  verify: Verify token bằng policy của gateway
+  allowed: Token và policy ở biên hợp lệ? {shape: diamond}
+  forward: Tạo context tin cậy, áp rate limit và route
+  reject: Từ chối tại gateway
+  strip -> verify -> allowed
+  allowed -> forward: Có
+  allowed -> reject: Không
+}
+service: Service xác minh nguồn context và kiểm quyền nghiệp vụ
+client -> gateway.strip
+gateway.forward -> service: Kênh nội bộ được xác thực
 ```
 
 Gateway gánh bốn việc: **strip** header giả mạo, **verify** token, **tiêm** danh tính an toàn, và **điều phối** (rate limit, route). Mọi traffic chưa verify bị chặn ngay tại biên, không bao giờ chạm tới service.

@@ -3,8 +3,6 @@ title: "Time-based Claims — exp, nbf, iat, và Đồng Hồ"
 description: "Mổ xẻ 3 claim thời gian của JWT — exp (khi nào hết hạn), nbf (khi nào bắt đầu có hiệu lực), iat (khi nào được phát hành) — cùng bài toán clock skew, replay attack, và TTL chuẩn cho từng loại token. Văn phong đời thường, ẩn dụ vé xem phim, kèm bảng TTL thực chiến và code."
 ---
 
-# Time-based Claims — exp, nbf, iat, và Đồng Hồ
-
 ## Mục lục
 
 - [Ba claim quyết định khi nào token sống — và khi nào chết](#1-ba-claim-quyết-định-khi-nào-token-sống--và-khi-nào-chết)
@@ -12,7 +10,7 @@ description: "Mổ xẻ 3 claim thời gian của JWT — exp (khi nào hết h�
 - [exp — khi nào token hết hạn, và vì sao quan trọng nhất](#3-exp--khi-nào-token-hết-hạn-và-vì-sao-quan-trọng-nhất)
 - [nbf — khi nào token bắt đầu có hiệu lực](#4-nbf--khi-nào-token-bắt-đầu-có-hiệu-lực)
 - [iat — khi nào token được phát hành](#5-iat--khi-nào-token-được-phát-hành)
-- [Bài toán clock skew — vì sao server và client chênh nhau vài giây](#6-bài-toán-clock-skew--vì-sao-server-và-client-chênh-lệch-mấy-giây)
+- [Bài toán clock skew — vì sao server và client chênh nhau vài giây](#6-bài-toán-clock-skew--vì-sao-server-và-client-chênh-lệch)
 - [TTL chuẩn cho từng loại token — bảng tham chiếu](#7-ttl-chuẩn-cho-từng-loại-token--bảng-tham-chiếu)
 - [Replay attack — token hợp lệ nhưng bị dùng lại](#8-replay-attack--token-hợp-lệ-nhưng-bị-dùng-lại)
 - [Hai cái bẫy phổ biến khi xử lý thời gian](#9-hai-cái-bẫy-phổ-biến-khi-xử-lý-thời-gian)
@@ -58,17 +56,15 @@ JWT có đúng **3 claim liên quan đến thời gian** (đều là **registere
 |-------|-----------|-------|-----------|----------------------|
 | `exp` | Expiration Time | Token hết hạn lúc nào | **Nên có** (access token) | **Có** — reject nếu quá `exp` |
 | `nbf` | Not Before | Token chỉ hiệu lực từ lúc nào | Tuỳ chọn | Có (nếu có trong token) |
-| `iat` | Issued At | Token được phát hành lúc nào | Tuỳ chọn | Không (chỉ thông tin) |
+| `iat` | Issued At | Token được phát hành lúc nào | Tuỳ chọn | Có thể dùng để giới hạn tuổi token |
 
-```diagram
-   Dòng thời gian của một token:
-   ─────┬───────────┬───────────────────────┬──────────►
-        │ iat       │ nbf                   │ exp
-        │           │                       │
-   (phát hành)  (bắt đầu      |     (hết hạn —
-                 hiệu lực)    │      reject mọi request)
-                               │
-                     ← khoảng token hợp lệ →
+```d2 title="Ba mốc thời gian của token, chưa tính leeway"
+direction: right
+issued: iat — đã phát hành
+valid: nbf — bắt đầu có thể chấp nhận
+expired: exp — không còn chấp nhận
+issued -> valid: Chưa hiệu lực nếu now < nbf
+valid -> expired: Có thể chấp nhận khi nbf ≤ now < exp
 ```
 
 ### 2.2. Ẩn dụ: vé xem phim
@@ -89,7 +85,7 @@ Hiểu bằng đời thường — JWT giống **vé xem phim**:
    └─────────────────────────────────────────────┘
 ```
 
-- **`iat`** = thời điểm in vé (chỉ ghi chú, không ai kiểm)
+- **`iat`** = thời điểm in vé (có thể dùng để giới hạn tuổi vé)
 - **`nbf`** = cửa rạp mở lúc nào (trước đó không cho vào)
 - **`exp`** = vé hết hạn lúc nào (sau đó không dùng được)
 

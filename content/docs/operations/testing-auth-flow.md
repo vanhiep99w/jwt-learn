@@ -3,8 +3,6 @@ title: "Testing Auth Flow"
 description: "Chiến lược test chi tiết cho luồng xác thực JWT: kim tự tháp test, ma trận phủ 7 cổng verify, bộ negative case bắt buộc kèm code đầy đủ (alg:none, RS→HS confusion, sửa chữ ký, hết hạn, sai aud/iss, replay refresh), helper sign/verify, mock JWKS bằng msw, integration test middleware bằng supertest, E2E Playwright, và CI gate chặn anti-pattern."
 ---
 
-# Testing Auth Flow
-
 ## Mục lục
 
 - [Tổng quan](#tổng-quan)
@@ -66,17 +64,7 @@ Phân biệt rõ <b>401 (Unauthorized)</b> — không xác thực được (toke
 
 ## 2. Kim tự tháp test cho JWT
 
-```diagram
-                  ╱╲
-                 ╱  ╲   E2E (ít): login UI → gọi API thật → silent refresh → logout
-                ╱────╲       chậm, dễ vỡ, chỉ phủ luồng quan trọng nhất
-               ╱      ╲
-              ╱  INTEG ╲  Integration (vừa): middleware verify + route bảo vệ
-             ╱──────────╲      + store refresh/denylist (in-memory / testcontainer)
-            ╱            ╲
-           ╱    UNIT      ╲ Unit (nhiều): sign/verify, kiểm từng claim, parse header,
-          ╱────────────────╲    denylist lookup — nhanh, tất định, phủ mọi negative case
-```
+Phủ nhiều trường hợp ở tầng unit. Dùng integration để kiểm các thành phần ghép với nhau, rồi giữ một bộ E2E nhỏ cho hành vi phụ thuộc trình duyệt và các luồng chính.
 
 | Tầng | Test cái gì | Tốc độ / số lượng |
 |------|-------------|--------------------|

@@ -3,14 +3,12 @@ title: "JWE — Encrypted Token (Deep Dive)"
 description: "JWE (JSON Web Encryption) — khi nào cần mã hoá payload JWT thay vì chỉ ký. Cấu trúc 5 phần JWE compact (header.encrypted_key.iv.ciphertext.tag) so với 3 phần JWS, hai lớp mã hoá (key wrapping/agreement + content encryption), AEAD với A128GCM/A256GCM, thuật toán key management RSA-OAEP/ECDH-ES/A128KW/dir, code Node.js với jose (EncryptJWT/jwtDecrypt), và lý do đa số hệ thống KHÔNG nên dùng JWE."
 ---
 
-# JWE — Encrypted Token (Deep Dive)
-
 ## Mục lục
 
 - [Câu chuyện: token chứa thông tin nhạy cảm bị đọc trên đường truyền](#1-câu-chuyện-token-chứa-thông-tin-nhạy-cảm-bị-đọc-trên-đường-truyền)
 - [Chữ ký (JWS) giấu được gì — và không giấu được gì](#2-chữ-ký-jws-giấu-được-gì--và-không-giấu-được-gì)
 - [JWE là gì — bọc token trong phong bì kín](#3-jwe-là-gì--bọc-token-trong-phong-bì-kín)
-- [Cấu trúc 5 phần của JWE compact](#4-cấu-trúc-5-phần-của-jwe-compact)
+- [Cấu trúc 5 phần của JWE compact](#4-cấu-trúc-5-phần-của-jwe-compact-serialization)
 - [Hai lớp mã hoá — CEK và content encryption](#5-hai-lớp-mã-hoá--cek-và-content-encryption)
 - [Thuật toán key management (alg) — cách giao CEK](#6-thuật-toán-key-management-alg--cách-giao-cek)
 - [Thuật toán content encryption (enc) — AEAD với GCM](#7-thuật-toán-content-encryption-enc--aead-với-gcm)
@@ -172,16 +170,18 @@ AES-GCM mã hoá payload:
 
 JWE giải bằng **hybrid encryption** — mẫu thiết kế kinh điển trong mật mã:
 
-```mermaid
-flowchart LR
-    A["1. Sinh CEK ngẫu nhiên<br/>(AES key 256-bit)"] --> B["2. Mã hoá payload<br/>bằng CEK + AES-GCM"]
-    B --> D["4. Ghép thành JWE:<br/>enc_key . iv . ciphertext . tag"]
-    A --> C["3. Bọc CEK bằng public key<br/>của người nhận (RSA-OAEP)"]
-    C --> D
-    D --> E["5. Gửi token"]
-    F["Người nhận có private key"] --> G["Mở enc_key → lấy CEK"]
-    E --> G
-    G --> H["Decrypt ciphertext bằng CEK<br/>+ kiểm tag AEAD"]
+```d2 title="JWE mã hóa bằng CEK và bọc CEK cho bên nhận"
+direction: right
+cek: Sinh CEK ngẫu nhiên
+seal: Mã hóa payload với AES-GCM
+wrap: Bọc CEK bằng RSA-OAEP với public key của bên nhận
+jwe: "JWE: header.encryptedKey.iv.ciphertext.tag"
+unwrap: Bên nhận mở CEK bằng private key
+open: Giải mã và xác thực tag
+cek -> seal -> jwe
+cek -> wrap -> jwe
+jwe -> unwrap -> open
+jwe -> open: IV, ciphertext, tag và protected header
 ```
 
 Tóm tắt bằng một dòng:
@@ -308,21 +308,14 @@ Lúc decrypt, ngược lại:
        → nếu khớp → trả plaintext JSON
 ```
 
-```mermaid
-sequenceDiagram
-    participant Iss as Issuer (có CEK)
-    participant Rec as Receiver (có CEK)
-    Iss->>Iss: Sinh iv (12 byte random)
-    Iss->>Iss: AES-GCM(CEK, iv, AAD, payload) → (ciphertext, tag)
-    Note over Iss: ghép header..iv.ciphertext.tag
-    Iss->>Rec: gửi JWE token
-    Rec->>Rec: tách 5 phần, đọc alg/enc
-    Rec->>Rec: AES-GCM-decrypt(CEK, iv, AAD, ciphertext, tag)
-    alt tag khớp
-        Rec-->>Iss: plaintext → dùng payload
-    else tag lệch
-        Rec-->>Iss: ✗ reject (sửa / sai key)
-    end
+```d2 title="JWE direct encryption: hai bên đã có chung CEK"
+shape: sequence_diagram
+issuer: "Issuer"
+receiver: "Receiver"
+issuer."Sinh IV mới; AES-GCM với CEK và protected header làm AAD"
+issuer -> receiver: "JWE compact — phần encrypted key rỗng"
+receiver."Kiểm alg và enc theo policy; xác thực tag khi giải mã"
+receiver."Chỉ dùng plaintext nếu tag hợp lệ; tag sai thì từ chối"
 ```
 
 ---

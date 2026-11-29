@@ -116,14 +116,15 @@ export const logger = pino({
 
 ## 3. Ba trụ cột cho hệ auth
 
-```mermaid
-flowchart LR
-    A[Auth events] --> L["Logs<br/>chi tiết từng sự kiện<br/>jti / sub / reason"]
-    A --> M["Metrics<br/>tổng hợp số lượng<br/>issued / verify_fail / reuse"]
-    A --> T["Traces<br/>1 request xuyên nhiều service<br/>gắn sub/jti vào span"]
-    L --> I[Điều tra sự cố cụ thể]
-    M --> D[Dashboard + cảnh báo realtime]
-    T --> P[Tìm chặng token bị từ chối]
+```d2 title="Logs, metrics và traces trả lời ba câu hỏi khác nhau"
+direction: right
+events: Tín hiệu từ auth
+logs: Logs — chuyện gì xảy ra với request này?
+metrics: Metrics — lỗi nào đang tăng theo thời gian?
+traces: Traces — request bị từ chối ở service nào?
+events -> logs: Reason code nội bộ, không ghi raw token
+events -> metrics: Đếm theo nhóm lỗi, không dùng ID làm nhãn
+events -> traces: Liên kết bằng trace ID
 ```
 
 | Trụ cột | Trả lời câu hỏi | Ví dụ với JWT |
@@ -279,17 +280,18 @@ Phân biệt <b>baseline</b> và <b>bất thường</b>: một lượng <code>ex
 
 Trong microservices, một request đi qua Gateway → nhiều service. Khi token bị từ chối, trace giúp tìm **đúng chặng**:
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant G as API Gateway
-    participant O as orders-svc
-    participant B as billing-svc
-    C->>G: GET /checkout (Bearer) [trace_id=abc]
-    G->>O: verify OK, route [trace_id=abc, sub=u9]
-    O->>B: gọi nội bộ (token service-to-service)
-    B-->>O: 401 wrong_aud  ← trace chỉ ra B từ chối, không phải G
-    O-->>C: 502 / lỗi
+```d2 title="Trace cho thấy Billing từ chối, không phải Gateway"
+shape: sequence_diagram
+client: "Client"
+gw: "API Gateway"
+orders: "orders-svc"
+billing: "billing-svc"
+client -> gw: "GET /checkout — Bearer token"
+gw -> orders: "Verify thành công, giữ trace ID"
+orders -> billing: "Gọi nội bộ bằng service token"
+billing -> orders: "401 — log nội bộ ghi wrong_aud" {style.stroke-dash: 4}
+orders -> gw: "Lỗi upstream" {style.stroke-dash: 4}
+gw -> client: "502 trong ví dụ này" {style.stroke-dash: 4}
 ```
 
 ```javascript

@@ -76,26 +76,6 @@ function remarkCallouts() {
   };
 }
 
-function remarkMermaid() {
-  return (tree: import('mdast').Root) => {
-    visit(tree, 'code', (node, index, parent) => {
-      if (node.lang !== 'mermaid' || index === undefined || !parent) return;
-      (parent.children as unknown[])[index] = {
-        type: 'mdxJsxFlowElement',
-        name: 'MermaidDiagram',
-        attributes: [
-          {
-            type: 'mdxJsxAttribute',
-            name: 'chart',
-            value: node.value,
-          },
-        ],
-        children: [],
-      };
-    });
-  };
-}
-
 export const docs = defineDocs({
   dir: 'content/docs',
 });
@@ -104,7 +84,6 @@ export default defineConfig({
   mdxOptions: {
     remarkPlugins: [
       remarkCallouts,
-      remarkMermaid,
       [remarkD2, {
         sketch: false,
         scale: 1,
