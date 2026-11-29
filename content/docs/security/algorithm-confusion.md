@@ -96,23 +96,10 @@ verify(key, alg, token)       // → HMAC-SHA256(public_key, signing_input)
 
 Server dùng **public key** (vốn dùng cho RSA verify) làm **HMAC secret**. Kẻ tấn công cũng biết public key → ký HMAC bằng cùng key → signature khớp.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Symmetric vs Asymmetric — Sự nhầm lẫn chết người                   │
-│                                                                     │
-│  RS256 (ý định ban đầu):                                            │
-│     private_key ─── KÝ ───▶ signature                               │
-│     public_key  ─── VERIFY ─▶ ✅ / ❌                               │
-│     (2 key khác nhau, public key KHÔNG ký được)                     │
-│                                                                     │
-│  HS256 (kẻ tấn công ép dùng):                                       │
-│     public_key ─── KÝ ───▶ signature    ← kẻ tấn công làm           │
-│     public_key ─── VERIFY ─▶ ✅         ← server làm                │
-│     (CÙNG key! Public key bây giờ là HMAC secret)                   │
-│                                                                     │
-│  Kẻ tấn công biết public key (công khai) → ký được → verify pass    │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+| Họ thuật toán | Ký bằng | Verify bằng |
+| --- | --- | --- |
+| RS256 | Private key RSA | Public key RSA tin cậy |
+| HS256 | Shared secret dành riêng cho HMAC | Cùng shared secret; không dùng public key RSA |
 
 ---
 
@@ -126,35 +113,7 @@ Trong thực tế, **gần như không bao giờ** nên accept `alg: none`. Như
 
 ### 3.2. Cách tấn công — từng bước
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  BƯỚC 1: Kẻ tấn công có token hợp lệ (đăng nhập bình thường)        │
-│                                                                     │
-│  Token gốc:                                                         │
-│    Header:  {"alg":"RS256","typ":"JWT"}                             │
-│    Payload: {"sub":"user-42","role":"user","exp":1719306000}        │
-│    Signature: (256 bytes RSA signature)                             │
-│                                                                     │
-│  BƯỚC 2: Sửa header và payload                                      │
-│                                                                     │
-│  Token giả mạo:                                                     │
-│    Header:  {"alg":"none","typ":"JWT"}       ← đổi alg              │
-│    Payload: {"sub":"user-42","role":"admin"} ← đổi role             │
-│    Signature: (RỖNG — không có gì)                                  │
-│                                                                     │
-│  BƯỚC 3: Encode thành JWT compact                                   │
-│                                                                     │
-│    eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.                             │
-│    eyJzdWIiOiJ1c2VyLTQyIiwicm9sZSI6ImFkbWluIn0.                     │
-│                                                              ↑      │
-│                                              dấu chấm cuối, sau     │
-│                                              đó KHÔNG có gì         │
-│                                                                     │
-│  BƯỚC 4: Gửi lên server                                             │
-│                                                                     │
-│    Authorization: Bearer eyJhbGci...payload.                        │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Kiểm rằng verifier từ chối token thiếu chữ ký và không cho header chọn chế độ xác minh. Kiểm định dạng riêng cho các token types mà API hỗ trợ.
 
 ### 3.3. Server code dính lỗi — Vì sao nó pass
 
@@ -209,19 +168,7 @@ Kẻ tấn công không chỉ thử `"none"` — còn nhiều biến thể để
 
 ### 4.1. Điều kiện để tấn công thành công
 
-```diagram
-╭────────────────────────────────────────────────────────────╮
-│  Checklist — TẤT CẢ các điều kiện đều phải thỏa:           │
-│                                                            │
-│  ✅ Server dùng asymmetric algorithm (RS256, ES256, ...)   │
-│  ✅ Kẻ tấn công biết public key (thường công khai)         │
-│  ✅ Server đọc alg từ header để quyết định cách verify     │
-│  ✅ Server cũng hỗ trợ HS256 (hoặc thư viện tự hỗ trợ)     │
-│  ✅ Verify function dùng CÙNG key cho cả HS256 và RS256    │
-│                                                            │
-│  Nếu THIẾU bất kỳ điều kiện nào → tấn công THẤT BẠI        │
-╰────────────────────────────────────────────────────────────╯
-```
+Lỗi xuất hiện khi verifier không ràng buộc thuật toán, key type và mục đích của khóa theo policy. Chặn tại cấu hình verifier, không trông cậy vào giá trị do token khai báo.
 
 ### 4.2. Cách tấn công — từng bước chi tiết
 
@@ -242,19 +189,7 @@ openssl s_client -connect auth.example.com:443 | openssl x509 -pubkey -noout
 
 **Bước 2: Chuẩn bị token giả mạo**
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Header gốc:   {"alg":"RS256","typ":"JWT","kid":"key-2024"}         │
-│  Header sửa:   {"alg":"HS256","typ":"JWT"}                          │
-│                         ↑                                           │
-│                    đổi RS256 → HS256                                │
-│                                                                     │
-│  Payload gốc:   {"sub":"user-42","role":"user","exp":...}           │
-│  Payload sửa:   {"sub":"user-42","role":"admin","exp":...}          │
-│                                          ↑                          │
-│                                     đổi role                        │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Giữ policy RS256 và HS256 tách biệt. Xác minh khóa tương thích với thuật toán đã cấu hình trước khi dùng các claims.
 
 **Bước 3: Ký bằng HMAC-SHA256 với public key làm secret**
 
@@ -279,28 +214,7 @@ forged_token = signing_input + "." + Base64URL(signature)
 
 **Bước 4: Server verify — Và nó pass**
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Server nhận forged_token                                           │
-│                                                                     │
-│  1. Decode header → alg = "HS256"                                   │
-│                                                                     │
-│  2. Server code:                                                    │
-│     key = load_key()   // → public_key_pem (file RSA public key)    │
-│     alg = header.alg   // → "HS256"                                 │
-│                                                                     │
-│  3. Vì alg = HS256:                                                 │
-│     expected = HMAC-SHA256(key=public_key_pem, data=signing_input)  │
-│                                                                     │
-│  4. So sánh:                                                        │
-│     expected == received_signature                                  │
-│     (ĐÚNG! Vì kẻ tấn công cũng dùng public_key_pem để ký)           │
-│                                                                     │
-│  5. → ✅ Signature valid!                                           │
-│     → Decode payload → role = "admin"                               │
-│     → Kẻ tấn công giờ là admin                                      │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Từ chối thuật toán không nằm trong allowlist hoặc không hợp loại khóa. Không thử lại bằng thuật toán khác khi xác minh thất bại.
 
 ### 4.3. Mã giả của cuộc tấn công (Python)
 
@@ -355,20 +269,7 @@ Server dùng dạng nào → kẻ tấn công phải HMAC bằng **chính xác d
 
 Tương tự RS256→HS256, nhưng với ECDSA:
 
-```diagram
-Server dùng ES256 (ECDSA + P-256)
-   → Public key (ECDSA) ~ 64-91 bytes
-
-Kẻ tấn công:
-   1. Đổi alg: ES256 → HS256
-   2. Dùng ECDSA public key (nhỏ hơn RSA) làm HMAC secret
-   3. Ký HMAC-SHA256 với key = ECDSA public key
-
-Vấn đề thêm:
-   ECDSA public key ngắn (32-66 bytes cho P-256)
-   → HMAC key ngắn → brute-force dễ hơn? Không.
-   HMAC chấp nhận key bất kỳ chiều dài. 32 bytes vẫn đủ mạnh.
-```
+Với EC cũng cần ràng buộc thuật toán, curve và loại khóa vào cùng một policy của issuer.
 
 ### 5.2. JWK Injection — Nhúng key vào header
 
@@ -385,19 +286,7 @@ Một biến thể tinh vi: kẻ tấn công nhúng **chính key vào header JWT
 }
 ```
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Kẻ tấn công:                                                       │
-│    1. Tạo secret key bất kỳ: "attacker-secret"                      │
-│    2. Nhúng key vào header dưới dạng JWK                            │
-│    3. Ký token bằng key đó                                          │
-│                                                                     │
-│  Server code tệ:                                                    │
-│    key = header.jwk    // ← lấy key TỪ TOKEN!                       │
-│    verify(key, token)  // ← verify bằng key kẻ tấn công cung cấp    │
-│    → ✅ PASS           // ← tất nhiên pass!                         │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Không dùng public key nhúng trong token như nguồn tin cậy mặc định. Cấu hình nguồn khóa từ phía verifier và ràng buộc với issuer.
 
 Tương tự với `jku` (JWK Set URL):
 
@@ -447,21 +336,7 @@ Server đọc `x5c` → extract public key từ certificate → verify bằng ke
 
 Spec đặt `alg` vào **header do client gửi lên**, nghĩa là **attacker kiểm soát** cách verify. Đây là vi phạm nguyên tắc bảo mật cơ bản: **đừng bao giờ để attacker chọn thuật toán bảo mật**.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Nguyên tắc bảo mật bị vi phạm:                                     │
-│                                                                     │
-│  "Never let the attacker choose the cryptographic algorithm."       │
-│  "Không bao giờ để kẻ tấn công chọn thuật toán mã hóa."             │
-│                                                                     │
-│  JWT header chứa alg                                                │
-│     → Client gửi alg                                                │
-│        → Attacker kiểm soát client                                  │
-│           → Attacker chọn alg                                       │
-│              → Attacker chọn cách verify                            │
-│                 → Attacker bypass verify                            │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+**Quy tắc:** bên gửi không được quyết định chính sách mật mã của verifier.
 
 ### 6.2. Thư viện JWT xử lý quá "linh hoạt"
 
@@ -483,16 +358,7 @@ Nếu developer gọi `jwt.verify(token, key)` mà không truyền `algorithms`,
 
 Nhiều người nghĩ: *"Public key mà, biết cũng không ảnh hưởng."* Đúng — trong RSA, biết public key không ký được (vì ký cần private key). Nhưng khi bị ép sang HMAC, public key **trở thành** shared secret — và kẻ tấn công biết nó → ký được.
 
-```diagram
-RSA:
-   public key = biết cũng OK (không ký RSA được)
-
-HMAC (bị ép chuyển sang):
-   public key = HMAC secret = biết là KÝ ĐƯỢC!
-   
-Đây là "confusion": key an toàn trong context A (RSA)
-nhưng NGUY HIỂM trong context B (HMAC)
-```
+Public key bất đối xứng có thể công bố; shared secret thì không. Không tái sử dụng một chuỗi key cho mục đích khác.
 
 ---
 
@@ -500,22 +366,7 @@ nhưng NGUY HIỂM trong context B (HMAC)
 
 ### 7.1. Lớp 1: Whitelist thuật toán (QUAN TRỌNG NHẤT)
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  LUẬT SỐ 1: KHÔNG BAO GIỜ ĐỌC ALG TỪ HEADER ĐỂ QUYẾT ĐỊNH           │
-│             CÁCH VERIFY                                             │
-│                                                                     │
-│  SAI:                                                               │
-│     alg = token.header.alg       // ← attacker kiểm soát            │
-│     verify(token, key, alg)      // ← verify theo ý attacker        │
-│                                                                     │
-│  ĐÚNG:                                                              │
-│     allowed_alg = "RS256"        // ← config cứng phía server       │
-│     if token.header.alg != allowed_alg:                             │
-│         REJECT                   // ← reject nếu alg không khớp     │
-│     verify(token, key, "RS256")  // ← verify theo ý SERVER          │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Cố định allowlist theo profile, ví dụ chỉ `RS256` với issuer đã định. Sau khi chọn policy tin cậy, kiểm key type và độ phù hợp của khóa trước khi verify.
 
 Code cụ thể:
 
@@ -550,23 +401,7 @@ jwt.decode(token, public_key)
 
 Nếu server hỗ trợ cả HS256 lẫn RS256 (hiếm khi cần, nhưng nếu có):
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  SAI: Dùng 1 key cho mọi thuật toán                                 │
-│     key = load_key("key.pem")                                       │
-│     verify(token, key, header.alg)                                  │
-│     → HS256 + RS256 dùng cùng key → confusion!                      │
-│                                                                     │
-│  ĐÚNG: Mỗi thuật toán có key riêng, mapping rõ ràng                 │
-│     keys = {                                                        │
-│         "HS256": load_secret("hmac_secret"),  ← bí mật              │
-│         "RS256": load_public_key("rsa.pub"),  ← public key          │
-│     }                                                               │
-│     alg = whitelist_check(header.alg)                               │
-│     key = keys[alg]     ← key đúng cho thuật toán đúng              │
-│     verify(token, key, alg)                                         │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Mỗi khóa chỉ dùng theo đúng thuật toán và vai trò đã cấu hình. Nếu migration cần hai profile, tách lookup và policy, không dùng một key chung.
 
 ### 7.3. Lớp 3: Reject `alg: none` luôn
 
@@ -581,20 +416,7 @@ Hoặc tốt hơn: whitelist tự động loại `none` vì `none` không bao gi
 
 ### 7.4. Lớp 4: Không dùng header claims (`jwk`, `jku`, `x5c`) để chọn key
 
-```diagram
-╭────────────────────────────────────────────────────────────╮
-│  NGUYÊN TẮC: Key LUÔN đến từ server config,                │
-│              KHÔNG BAO GIỜ từ nội dung token               │
-│                                                            │
-│  ❌ key = header.jwk                                       │
-│  ❌ key = fetch(header.jku)                                │
-│  ❌ key = extract_from_cert(header.x5c)                    │
-│                                                            │
-│  ✅ key = server.config.jwks[header.kid]                   │
-│     (kid chỉ là INDEX để tìm key trong bộ key CỦA SERVER,  │
-│      không phải key trực tiếp)                             │
-╰────────────────────────────────────────────────────────────╯
-```
+Tra key từ config hoặc JWKS tin cậy của issuer. Không dùng `jwk`, `jku` hay `x5u` do token chỉ định để mở rộng nguồn tin cậy.
 
 > [!IMPORTANT]
 > `kid` an toàn hơn `jwk`/`jku`/`x5c` vì `kid` chỉ là **identifier** — server tìm key trong bộ key **của chính nó**. Nhưng vẫn phải validate `kid` (tránh SQL injection, path traversal nếu kid dùng để query DB hoặc đọc file).
@@ -647,23 +469,7 @@ key = db.query("SELECT key FROM keys WHERE kid = ?", [kid]);
 
 ### 8.2. Hành vi nguy hiểm ở phiên bản CŨ
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Trước ~2015-2016, nhiều thư viện:                                  │
-│                                                                     │
-│  1. KHÔNG yêu cầu algorithms param                                  │
-│  2. Tự đọc alg từ header → dùng luôn                                │
-│  3. Chấp nhận alg: none mặc định                                    │
-│  4. Không phân biệt symmetric/asymmetric key                        │
-│                                                                     │
-│  Sau loạt CVE 2015-2017:                                            │
-│     → Hầu hết thư viện BẮT BUỘC truyền algorithms                   │
-│     → Reject alg: none mặc định                                     │
-│     → Warning nếu key type không khớp alg                           │
-│                                                                     │
-│  NẾU bạn dùng phiên bản cũ → CẬP NHẬT NGAY                          │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Ưu tiên thư viện được bảo trì, bật allowlist và test các trường hợp không hợp policy. Không giả định default hiện tại giống mọi bản cũ.
 
 ### 8.3. Cách test thư viện của bạn
 
@@ -738,26 +544,7 @@ Algorithm confusion không phải lý thuyết — nó đã xảy ra nhiều l�
 
 ### Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│           ALGORITHM CONFUSION — CHEAT SHEET                        │
-│                                                                    │
-│  TẤN CÔNG:                                                         │
-│  1. alg:none → bỏ signature → bypass verify                        │
-│  2. RS256→HS256 → public key thành HMAC secret → forge token       │
-│  3. JWK/jku injection → nhúng key giả vào header → verify pass     │
-│                                                                    │
-│  PHÒNG THỦ:                                                        │
-│  1. WHITELIST alg: verify(token, key, {algorithms: ["RS256"]})     │
-│  2. REJECT "none": luôn, không ngoại lệ                            │
-│  3. Key từ SERVER config, KHÔNG từ token header                    │
-│  4. Validate kid input (chống SQL/path injection)                  │
-│  5. Cập nhật thư viện JWT (>2020)                                  │
-│                                                                    │
-│  MỘT CÂU:                                                          │
-│  "Server quyết định cách verify, KHÔNG PHẢI token."                │
-╰────────────────────────────────────────────────────────────────────╯
-```
+**Kiểm trước khi release:** khóa ràng buộc theo issuer/thuật toán; thuật toán không cho phép bị từ chối; token thiếu chữ ký không tới handler; key không nằm trong nguồn tin cậy không được dùng.
 
 ### 3 nguyên tắc
 

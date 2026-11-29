@@ -25,11 +25,13 @@ Bạn làm kỹ sư cho **ShopLite** — nền tảng e-commerce đang lớn d�
 
 Một năm sau, monolith vỡ ra thành ba service:
 
-```text
-┌──────────────┐      ┌───────────────┐      ┌──────────────┐
-│ Order Service│─────▶│Payment Service│─────▶│Ledger Service│
-│  tạo đơn     │charge│   trừ tiền    │ entry│ghi sổ kế toán│
-└──────────────┘      └───────────────┘      └──────────────┘
+```d2 title="Chặng nghiệp vụ từ tạo đơn đến ghi sổ"
+direction: right
+order: Order Service
+payment: Payment Service
+ledger: Ledger Service
+order -> payment: Yêu cầu thanh toán cho đơn
+payment -> ledger: Ghi bút toán
 ```
 
 Bây giờ, mỗi service chạy trong container riêng, gọi nhau qua HTTP. Và câu hỏi bảo mật xuất hiện:
@@ -91,10 +93,7 @@ Khi Order cần gọi Payment, có ba pattern phổ biến. Mỗi pattern trả 
 
 Order đã nhận được user JWT từ Gateway. Khi gọi Payment, Order **chuyển tiếp nguyên token đó**.
 
-```text
-User ──(user JWT, sub=U123, aud=order)──▶ Gateway ──▶ Order
-Order ──(cùng user JWT)──▶ Payment
-```
+Chỉ forward nếu token gốc được cấp cho **cả** Order và Payment theo policy; token chỉ có `aud=order` phải bị Payment từ chối.
 
 - **Ý tưởng**: dùng lại đúng token mà user mang tới, chuyển cho service tiếp theo.
 - **Danh tính mang theo**: user (`sub=U123`).
@@ -105,10 +104,7 @@ Order ──(cùng user JWT)──▶ Payment
 
 Order không mang theo user. Order tự lấy một token riêng bằng `client_id` / `client_secret`, token này có `sub=order-svc` (chính service), không liên quan tới user nào.
 
-```text
-Order ──(client_id + secret)──▶ Auth Server ──▶ token (sub=order-svc, aud=payment-svc)
-Order ──(service token)──▶ Payment
-```
+Order dùng Client Credentials tại issuer, rồi gọi Payment bằng access token có subject của service và audience của Payment.
 
 - **Ý tưởng**: service tự authenticate *với tư cách chính nó*, không thay mặt ai.
 - **Danh tính mang theo**: service (`sub=order-svc`).
@@ -119,11 +115,7 @@ Order ──(service token)──▶ Payment
 
 Order đã có user JWT. Thay vì forward nguyên token, Order **đổi** nó lấy một token mới nhắm đúng Payment, với scope thu hẹp và claim `act` ghi lại "ai đang thay mặt".
 
-```text
-Order ──(user JWT + audience=payment-svc)──▶ Auth Server
-Auth Server: verify user JWT → phát token mới (sub=U123, aud=payment-svc, act=order-svc)
-Order ──(token mới)──▶ Payment
-```
+Order gửi subject token tới issuer và yêu cầu audience Payment. Nếu được phép, issuer cấp token mới giữ subject người dùng và ghi actor là Order; xem sơ đồ [luồng đặt hàng](#5-luồng-end-to-end--sequence-diagram).
 
 - **Ý tưởng**: On-Behalf-Of chính quy — đổi user token lấy downstream token hẹp.
 - **Danh tính mang theo**: cả user (`sub=U123`) lẫn service gọi (`act=order-svc`).
@@ -246,22 +238,10 @@ Nếu Payment bị xâm nhập, kẻ tấn công cầm được gì?
 
 Token (dù user hay service) chứng minh danh tính ở **tầng ứng dụng**. Nhưng nó không chứng minh "kết nối này thật sự từ Order, hay kẻ tấn công giả vờ là Order". Đó là việc của **mTLS (mutual TLS)** — tầng vận chuyển.
 
-```text
-Request từ Order → Payment mang THEO HAI LỚP:
-
-  ┌────────────────────────────────────────────────────┐
-  │ Lớp 1: mTLS (transport)                            │
-  │  Payment kiểm chứng cert của Order                 │
-  │  → "kết nối này thật sự từ service Order"          │
-  │                                                    │
-  │ Lớp 2: JWT (application)                           │
-  │  Payment verify token downstream                   │
-  │  → "thay mặt user U123, service order-svc gọi"     │
-  └────────────────────────────────────────────────────┘
-
-  mTLS chặn: kẻ tấn công không có cert Order → không giả vờ gọi được
-  JWT chặn: token rò cũng cần đúng aud + scope mới dùng được
-```
+| Lớp kiểm soát | Payment xác minh gì? |
+| --- | --- |
+| mTLS | Chứng chỉ hoặc workload identity được phép gọi Payment |
+| JWT | Token dành cho Payment, scope và actor nếu profile dùng token exchange |
 
 | Lớp | Chứng minh | Chặn được | Nếu chỉ dùng một |
 |-----|-----------|-----------|------------------|
@@ -536,29 +516,10 @@ SAI:  Mỗi request Payment → Ledger đều lấy token mới (gọi /token)
 
 ## 11. Tóm tắt — Cheat sheet
 
-```text
-╭────────────────────────────────────────────────────────────────────╮
-│        SERVICE-TO-SERVICE — CHEAT SHEET                            │
-│                                                                    │
-│  Nguyên tắc gốc: mỗi service TỰ verify, không tin mạng nội bộ      │
-│                                                                    │
-│  Ba pattern — chọn theo BẢN CHẤT chặng:                            │
-│     A. Forward user JWT     → dính user, hệ vừa, ưu tiên đơn giản  │
-│     B. client_credentials   → việc hệ thống, không dính user       │
-│     C. Token exchange       → dính user + cần least-privilege      │
-│                                                                    │
-│  Áp dụng cho Order → Payment → Ledger:                             │
-│     • Chặng 2 (Order→Payment, thay mặt user):  Pattern C           │
-│     • Chặng 3 (Payment→Ledger, việc hệ thống): Pattern B           │
-│     • Worker → Ledger (công việc nền):         Pattern B           │
-│                                                                    │
-│  Hai lớp danh tính:                                                │
-│     • mTLS = service nào (transport)   • JWT = user nào (app)      │
-│                                                                    │
-│  Verify nghiêm ngặt ở mọi service:                                 │
-│     audience = <tên mình>   issuer = <auth server>   alg whitelist │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- Dùng user token cho API mà nó được cấp.
+- Dùng token exchange khi cần chuyển danh tính người dùng và thu hẹp quyền sang API khác.
+- Dùng Client Credentials khi service thao tác với danh tính của chính nó.
+- Mỗi service tự kiểm caller, audience và quyền phù hợp.
 
 **Năm quy tắc bất di bất dịch:**
 

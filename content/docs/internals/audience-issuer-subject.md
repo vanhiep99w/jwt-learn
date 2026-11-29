@@ -44,42 +44,24 @@ JWT có ba claim định danh cốt lõi, mỗi cái trả lời **một câu h�
 | `iss` | Issuer | **Ai phát hành** token? | `"iss": "https://auth.myapp.com"` |
 | `aud` | Audience | Token **dành cho service nào**? | `"aud": "wallet-service"` |
 
-```diagram
-   Một token đầy đủ:
-   {
-     "sub": "user-123",                              ← của ai
-     "iss": "https://auth.myapp.com",                ← ai cấp
-     "aud": "wallet-service",                        ← cho ai
-     "exp": 1735689600,
-     "iat": 1735689000
-   }
-
-   Ba câu hỏi định danh:
-   ┌────────────────────────────────────────────┐
-   │  WHO   (sub): người dùng nào?              │
-   │  FROM  (iss): phát hành bởi ai?            │
-   │  TO    (aud): dành cho service nào?        │
-   └────────────────────────────────────────────┘
+```json
+{
+  "iss": "https://auth.example.invalid",
+  "sub": "user-123",
+  "aud": "wallet-service",
+  "exp": 1750000900
+}
 ```
 
 ### 2.2. Ẩn dụ: thư tín
 
 Hiểu bằng đời thường — JWT giống **một bức thư**:
 
-```diagram
-   ┌──────────────────────────────────────────┐
-   │  BỨC THƯ (JWT)                           │
-   │                                          │
-   │  Người nhận (aud): Wallet Service        │  ← thư gửi cho ai
-   │  Người gửi (iss): Auth Server            │  ← thư từ ai
-   │  Chủ đề   (sub): User-123                │  ← thư nói về ai
-   │                                          │
-   │  Khi Wallet nhận thư:                    │
-   │  - Thư đúng gửi cho mình không? (aud)    │
-   │  - Từ người gửi tin cậy không? (iss)     │
-   │  - Nói về người hợp lệ không? (sub)      │
-   └──────────────────────────────────────────┘
-```
+| Ẩn dụ lá thư | Claim | Câu hỏi |
+| --- | --- | --- |
+| Địa chỉ người gửi | `iss` | Issuer nào cấp token? |
+| Người hoặc service được nhắc tới | `sub` | Token nói về chủ thể nào? |
+| Người nhận | `aud` | Bên nhận nào được phép dùng token? |
 
 Thư gửi cho **Wallet** mà Blog lỡ đọc được → Blog phải tự hỏi: *"thư này có gửi cho mình không?"* (check `aud`). Nếu không check, Blog đọc lén thư Wallet → leak.
 
@@ -115,30 +97,13 @@ Thư gửi cho **Wallet** mà Blog lỡ đọc được → Blog phải tự h�
 
 `sub` phải **độc nhất trong scope của issuer** — không hai user cùng `sub`. Nhưng `sub` **không cần độc nhất toàn cục** giữa các issuer — `iss:auth-A, sub:user-1` khác `iss:auth-B, sub:user-1`.
 
-```diagram
-   ✅ ĐÚNG:
-   Issuer A: sub=user-1, sub=user-2, sub=user-3  (độc nhất trong A)
-   Issuer B: sub=user-1, sub=user-2              (độc nhất trong B)
-   → "user-1" của A khác "user-1" của B (khác issuer)
-
-   ❌ SAI:
-   Issuer A: sub=user-1, sub=user-1  (trùng trong cùng issuer)
-   → ambiguity: ai là user-1?
-```
+Hai issuer có thể cùng cấp `sub=user-1`. Dùng cặp `(iss, sub)` để định danh trong hệ thống nhận nhiều issuer; đừng gộp hai tài khoản chỉ vì `sub` giống nhau.
 
 ### 3.3. Vì sao sub thường là ID, không phải email
 
 Nhiều developer mới dùng `sub = email` (`"sub": "anne@example.com"`). Đây là anti-pattern:
 
-```diagram
-   SAI:  sub = "anne@example.com"
-         → user đổi email → sub đổi → mất liên kết token cũ
-         → email có thể bị reuse ( Gmail recycle) → collision
-
-   ĐÚNG: sub = "user-uuid-1234"  (ID ổn định vĩnh viễn)
-         → email đổi không ảnh hưởng sub
-         → ID độc nhất, không bao giờ recycle
-```
+Email có thể đổi hoặc được cấp lại. Dùng ID chủ thể ổn định cho `sub`; giữ email ở claim riêng nếu nghiệp vụ cần.
 
 <Callout title="sub = stable ID, không phải thuộc tính thay đổi được">
 `sub` phải là **định danh ổn định** — không đổi trong vòng đời user. User ID, UUID, opaque ID là tốt. Email, username, phone là tệ vì user có thể đổi. Khi `sub` đổi, mọi token cũ gắn với `sub` cũ trở nên vô nghĩa → race condition, audit log đứt gãy.
@@ -171,20 +136,10 @@ Nhiều developer mới dùng `sub = email` (`"sub": "anne@example.com"`). Đây
 
 Một hệ thống có thể có **nhiều issuer** cùng dùng key verify (hoặctin tưởng cùng JWKS). Không check `iss` → token từ issuer lạ được chấp nhận.
 
-```diagram
-   Hệ thống có 2 auth server (test + prod), cùng key:
-   ┌────────────────────────────────────────────────┐
-   │ Issuer TEST:  iss="https://test-auth.myapp.com"│
-   │ Issuer PROD:  iss="https://auth.myapp.com"     │
-   │ (cùng dùng key K để ký — misconfiguration)     │
-   └────────────────────────────────────────────────┘
-
-   Kẻ tấn công tạo tài khoản trên TEST → nhận token TEST
-   Gọi PROD API với token TEST:
-      Verifier PROD: check chữ ký ✓ (cùng key K)
-                     check iss? → KHÔNG CHECK
-                     → chấp nhận token TEST  💀
-```
+| Môi trường | Issuer kỳ vọng |
+| --- | --- |
+| Test | `https://test-auth.example.invalid` |
+| Production | `https://auth.example.invalid` |
 
 <Callout type="error" title="iss phân biệt môi trường">
 Trong hệ thống có nhiều môi trường (dev/staging/prod) hoặc nhiều tenant, **không check `iss`** = token từ môi trường này dùng được cho môi trường khác. Đây là lỗi rất phổ biến khi dev/test/prod share key (misconfiguration). Check `iss` nghiêm ngặt chặn hoàn toàn tấn công này — token test có `iss=test` sẽ bị prod reject.
@@ -192,12 +147,7 @@ Trong hệ thống có nhiều môi trường (dev/staging/prod) hoặc nhiều 
 
 ### 4.3. Verify iss đúng cách
 
-```diagram
-   Verifier PROD:
-      expected_iss = "https://auth.myapp.com"   (config cứng)
-      if (token.iss !== expected_iss):
-         → REJECT
-```
+Cấu hình giá trị issuer chính xác và khóa gắn với issuer đó. Nếu token từ issuer khác, từ chối; không tra metadata từ URL tùy ý lấy trong token.
 
 `iss` phải là **exact match** (khớp chính xác chuỗi), không phải substring match. `"https://auth.myapp.com"` ≠ `"https://auth.myapp.com.evil.com"` (tên miền giả mạo).
 
@@ -231,27 +181,16 @@ Trong hệ thống có nhiều môi trường (dev/staging/prod) hoặc nhiều 
 
 `aud` định nghĩa **token này chỉ được dùng cho service nào**. Khi mỗi service check `aud`, token cấp cho Blog **không dùng được cho Wallet** — chặn cross-service reuse.
 
-```diagram
-   Token A: aud="blog-service"
-            → chỉ Blog accept. Wallet check aud → REJECT ✗
-
-   Token B: aud="wallet-service"
-            → chỉ Wallet accept. Blog check aud → REJECT ✗
-
-   Không có aud: mọi service đều accept → token Blog dùng cho Wallet  💀
-```
+| `aud` | Blog API | Wallet API |
+| --- | --- | --- |
+| `blog-service` | Có thể chấp nhận nếu qua các kiểm tra khác | Từ chối |
+| `wallet-service` | Từ chối | Có thể chấp nhận nếu qua các kiểm tra khác |
 
 ### 5.3. Verify aud đúng cách
 
 Mỗi service config một `aud` mong đợi, verify token có chứa `aud` đó:
 
-```diagram
-   Wallet Service:
-      expected_aud = "wallet-service"
-      token_aud = ["blog-service"]   (token cấp cho Blog)
-      if (!token_aud.includes(expected_aud)):
-         → REJECT "wrong audience"
-```
+Wallet chấp nhận khi `aud` là `wallet-service` hoặc list chứa chính xác giá trị đó. Chuỗi chứa tên như một substring không đủ.
 
 <Callout type="warn" title="aud là ranh giới service, không phải option">
 Nhiều team coi `aud` là "tuỳ chọn" vì single-service ban đầu. Nhưng khi hệ thống lớn lên (thêm service thứ 2, thứ 3), không có `aud` = mọi token dùng chéo. **Luôn đặt `aud` từ ngày 1**, ngay cả khi chỉ có 1 service — chi phí rẻ, tránh refactor đau đớn sau. Đây là best practice RFC 8725.
@@ -274,24 +213,11 @@ Thống kê từ các incident JWT thực tế: **`iss` và `aud` là hai claim 
 
 ### 6.2. Hậu quả thực tế
 
-```diagram
-   Bỏ qua iss:
-   ┌────────────────────────────────────────────┐
-   │ - Token test dùng được cho prod            │
-   │ - Token tenant A dùng cho tenant B         │
-   │ - Token từ issuer rogue (nếu key bị leak)  │
-   │   được chấp nhận                           │
-   └────────────────────────────────────────────┘
-
-   Bỏ qua aud:
-   ┌────────────────────────────────────────────┐
-   │ - Token Blog dùng cho Wallet (cross-svc)   │
-   │ - Token legacy (cấp cho service cũ) dùng   │
-   │   được cho service mới                     │
-   │ - ID token (dành cho client) dùng làm      │
-   │   access token gọi API                     │
-   └────────────────────────────────────────────┘
-```
+| Bỏ qua | Hậu quả |
+| --- | --- |
+| `iss` | Không phân biệt đủ môi trường hoặc issuer được phép phát token |
+| `aud` | Token có chữ ký đúng nhưng cấp cho API khác có thể bị chấp nhận |
+| Cả hai | Phạm vi tin cậy không còn tương ứng với profile của API |
 
 > [!IMPORTANT]
 > Nguyên tắc: **luôn verify cả `iss` và `aud`**, kể cả khi hệ thống chỉ có 1 issuer/1 service. Chi phí bỏ qua = không gì, chi phí bỏ lỡ = incident bảo mật. Đây là top best practice trong [RFC 8725](https://datatracker.ietf.org/doc/html/rfc8725) và OWASP JWT Cheat Sheet.
@@ -319,16 +245,10 @@ Thống kê từ các incident JWT thực tế: **`iss` và `aud` là hai claim 
 
 ### 7.2. Trade-off multi-audience
 
-```diagram
-   ✅ Lợi:
-   - 1 token dùng nhiều nơi → user khỏi giữ nhiều token
-   - Đơn giản hoá client-side
-
-   ⚠ Hại:
-   - Token lộ → dùng được cho TẤT CẢ service trong aud
-   - Khó revoke từng service (token dùng chung)
-   - Service "nhạy cảm" phải share token với service "ít nhạy cảm"
-```
+| Phương án | Đánh đổi |
+| --- | --- |
+| Một token nhiều audience | Ít credential hơn cho client nhưng token lộ có phạm vi rộng hơn |
+| Token riêng theo API | Ràng buộc audience/scope tốt hơn; client hoặc service cần nhiều lượt cấp/đổi token |
 
 <Callout type="warn" title="Multi-audience tăng blast radius">
 Khi `aud = [blog, wallet]`, token lộ → kẻ tấn công dùng được cho cả Blog **và** Wallet. Trong khi đó nếu chia 2 token riêng (`aud=blog` và `aud=wallet`), lộ token Blog chỉ ảnh hưởng Blog. **Best practice: aud đơn** cho service nhạy cảm; multi-aud chỉ cho các service cùng mức độ nhạy cảm. Không bao giờ gộp service nhạy cảm (payment) với service ít nhạy cảm (blog) trong cùng token.
@@ -362,32 +282,13 @@ Một family attack kinh điển liên quan tới `iss`: **issuer confusion** �
 
 ### 8.1. Kịch bản tấn công
 
-```diagram
-   Bối cảnh:
-   - Verifier V tin tưởng 2 issuer: iss-A (chính) + iss-B (legacy)
-   - iss-B có policy cấp token lỏng lẻo (vd signup miễn phí, không MFA)
-
-   Tấn công:
-   1. Kẻ tấn công signup iss-B (dễ dàng)
-      → nhận token: iss=B, sub=attacker, aud=V
-   2. Gọi V với token iss-B
-   3. Verifier V: check chữ ký ✓ (iss-B key tin cậy)
-                 check iss? → KHÔNG CHECK (hoặc accept mọi iss)
-                 → chấp nhận token iss-B
-   4. Kẻ tấn công truy cập V với đặc quyền của iss-B user
-```
+Khi tin nhiều issuer, phân biệt chính sách và chất lượng xác thực của từng issuer. Không để một issuer có mức đảm bảo thấp hơn cấp quyền tương đương issuer chính chỉ vì cấu trúc claims giống nhau.
 
 ### 8.2. Biến thể: key confusion (RS256 → HS256)
 
 Một biến thể nguy hiểm hơn kết hợp với [algorithm-confusion](/security/algorithm-confusion/): kẻ tấn công dùng **public key của RS256 issuer** làm HMAC secret, tạo token giả `alg=HS256`:
 
-```diagram
-   1. Kẻ tấn công lấy public key của issuer (JWKS endpoint, công khai)
-   2. Tạo token giả: alg=HS256, sub=admin, iss=legit-issuer
-   3. Ký token bằng HMAC với key = public key (lấy từ JWKS)
-   4. Verifier (bug): đọc alg=HS256 → dùng public key làm HMAC secret
-      → verify ✓ → chấp nhận token giả  💀
-```
+Ràng buộc mỗi issuer với bộ khóa, key type, thuật toán và token profile riêng. Từ chối token không đáp ứng tất cả các điều kiện, thay vì thử sang bộ khóa khác.
 
 <Callout type="error" title="Whitelist cả alg lẫn iss">
 Lỗi issuer confusion và algorithm confusion thường đi cùng nhau. Phòng thủ kép: (1) **whitelist thuật toán** ở verifier (chỉ RS256, không HS256), (2) **whitelist issuer** (chỉ accept iss từ danh sách cứng). Một trong hai lỏng lẻo → mở đường tấn công. Xem: [algorithm-confusion](/security/algorithm-confusion/).
@@ -395,21 +296,9 @@ Lỗi issuer confusion và algorithm confusion thường đi cùng nhau. Phòng 
 
 ### 8.3. Phòng thủ issuer confusion
 
-```diagram
-   Verifier config cứng:
-      trusted_issuers = ["https://auth.myapp.com"]   (chỉ 1)
-      if (token.iss not in trusted_issuers):
-         → REJECT
-
-   Khi có nhiều issuer (multi-tenant, multi-env):
-      iss_to_key_map = {
-         "https://auth.myapp.com": key-prod,
-         "https://test-auth.myapp.com": key-test,
-      }
-      key = iss_to_key_map[token.iss]
-      if (key not found): REJECT
-      verify(token, key)   ← dùng ĐÚNG key cho ĐÚNG iss
-```
+- Liệt kê issuer được tin theo API.
+- Ràng buộc khóa và allowed algorithms theo issuer.
+- Kiểm issuer, audience và profile trước khi áp quyền; ánh xạ subject theo `(iss, sub)`.
 
 > [!TIP]
 > Best practice: **bind issuer với key**. Mỗi issuer có key riêng, verifier chọn key dựa trên `iss` trong token. Token iss-A chỉ verify được bằng key-A — chặn hoàn toàn confusion.
@@ -427,38 +316,16 @@ Trong multi-tenant, `sub` đặt sao cho đúng? Có hai mô hình, ảnh hưở
 | **Toàn cục** (global unique) | `"sub": "user-uuid-1234"` | Đơn giản, sub độc nhất mọi nơi |
 | **Theo tenant** | `"sub": "tenant-A:user-1"` | Cần parse, dễ trộn logic |
 
-```diagram
-   Mô hình toàn cục (khuyến nghị):
-   ┌────────────────────────────────────────────┐
-   │ sub = "user-uuid-abc123"                   │
-   │ (độc nhất trên toàn hệ thống, mọi tenant)  │
-   │ + tid = "tenant-A"  (claim riêng)          │
-   └────────────────────────────────────────────┘
-
-   Mô hình theo tenant (không khuyến nghị):
-   ┌────────────────────────────────────────────┐
-   │ sub = "tenant-A:user-1"                    │
-   │ (phải split ":", dễ sai, khó index)        │
-   └────────────────────────────────────────────┘
-```
+| Mô hình `sub` | Khi diễn giải |
+| --- | --- |
+| ID user ổn định toàn ứng dụng | Giữ tenant ở claim riêng và xác minh membership |
+| Subject theo tenant hoặc sector | Phải hiểu định danh trong đúng context; không so chỉ chuỗi `sub` giữa các ranh giới |
 
 ### 9.2. Vì sao tách sub và tid
 
 Trong [multi-tenant-saas](/case-studies/multi-tenant-saas/), mình đã nói: `sub` là định danh user, `tid` là tenant. Tách bạch hai thứ:
 
-```diagram
-   ✅ TÁCH BẠCH (khuyến nghị):
-   { "sub": "user-uuid", "tid": "tenant-A" }
-   → sub độc nhất toàn cục, tid rõ ràng
-   → DB index trên tid nhanh
-   → logic tách rời: ai (sub), của tổ chức nào (tid)
-
-   ❌ GHÉP (không khuyến nghị):
-   { "sub": "tenant-A:user-1" }
-   → phải parse, dễ sai
-   → khó index DB
-   → trộn danh tính và phân vùng
-```
+Ví dụ `{"sub":"user-uuid","tid":"tenant-A"}`. Claim `sub` cho biết chủ thể, `tid` cho biết tenant. API kiểm cả tenant của tài nguyên, không suy ra từ hình dạng `sub`.
 
 > [!NOTE]
 > Quy tắc: `sub` = định danh user **ổn định, độc nhất toàn cục** (UUID). `tid` = tenant, claim riêng. Đừng nhét tenant vào `sub` — tách bạch làm code rõ hơn, DB query nhanh hơn, audit trail sạch hơn. Chi tiết: [multi-tenant-saas](/case-studies/multi-tenant-saas/).
@@ -527,17 +394,10 @@ Tin tốt: `jsonwebtoken` (Node), PyJWT (Python), jjwt (Java) đều có option 
 
 **Ba claim định danh:**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│           IDENTITY CLAIMS — CHEAT SHEET                            │
-│                                                                    │
-│  sub  — Subject  — token này của ai        (user ID)               │
-│  iss  — Issuer   — ai phát hành token      (auth server URL)       │
-│  aud  — Audience — token dành cho ai       (service name)          │
-│                                                                    │
-│  Câu hỏi:  WHO (sub)? FROM (iss)? TO (aud)?                        │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- `iss`: issuer đã cấu hình, cùng nguồn khóa tin cậy.
+- `sub`: chủ thể trong không gian tên của issuer.
+- `aud`: API hoặc client đích theo profile.
+- Không chuyển token sang API khác nếu audience không cho phép; xin token đúng audience.
 
 **5 nguyên tắc bất di bất dịch:**
 

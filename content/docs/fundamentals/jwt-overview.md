@@ -32,20 +32,11 @@ JWT = một mẩu JSON (claims) được ĐÓNG GÓI gọn + KÝ để chống s
 
 Hai từ khoá định nghĩa nên bản chất JWT:
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  TỰ CHỨA (self-contained):                                                │
-│     mọi thông tin cần để dùng token nằm NGAY TRONG token (sub, role, exp).│
-│     → verifier không cần tra database/phiên để biết "đây là ai, quyền gì".│
-│                                                                           │
-│  CÓ CHỮ KÝ (signed):                                                      │
-│     phần chữ ký chứng minh token do bên có khoá ký phát ra & chưa bị sửa. │
-│     → KHÔNG phải mã hoá: nội dung vẫn đọc được, chỉ là không sửa được lén.│
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- **Tự chứa:** token có thể mang định danh, quyền và thời hạn. API không cần tra session để đọc các claims, nhưng vẫn phải xác minh theo chính sách trước khi dùng.
+- **Có chữ ký:** với JWS, chữ ký bảo vệ tính toàn vẹn chứ không giấu nội dung. Bất kỳ ai có token đều có thể đọc header và payload.
 
 > [!IMPORTANT]
-> Sự khác biệt cốt lõi giữa JWT và một "session id ngẫu nhiên": session id là một **con trỏ** (server phải tra trong store ra mới biết nó là ai); JWT là **dữ liệu tự thân** (đọc thẳng ra là biết, chỉ cần verify chữ ký). Toàn bộ ưu — nhược điểm của JWT chảy ra từ đặc tính "tự chứa" này. Chi tiết byte-level của 3 phần ở [Cấu trúc JWT — Deep Dive](/fundamentals/jwt-structure/).
+> Sự khác biệt cốt lõi giữa JWT và một "session id ngẫu nhiên": session id là một **con trỏ** (server phải tra trong store ra mới biết nó là ai); JWT là **dữ liệu tự thân** (đọc được claims, nhưng chỉ tin sau khi verify chữ ký và chính sách của API). Toàn bộ ưu — nhược điểm của JWT chảy ra từ đặc tính "tự chứa" này. Chi tiết byte-level của 3 phần ở [Cấu trúc JWT — Deep Dive](/fundamentals/jwt-structure/).
 
 ---
 
@@ -53,31 +44,25 @@ Hai từ khoá định nghĩa nên bản chất JWT:
 
 Để hiểu JWT, phải thấy cái đau nó chữa: **xác thực ở hệ phân tán/không trạng thái**.
 
-```
-KIẾN TRÚC SESSION TRUYỀN THỐNG (stateful):
-   login → server tạo session, lưu vào RAM/Redis/DB → trả về session_id (cookie)
-   mỗi request → server TRA session_id trong store → biết user
-   ┌────────┐  sid   ┌────────┐  tra store  ┌─────────────┐
-   │ client │ ─────▶ │ server │ ──────────▶ │session store│
-   └────────┘        └────────┘             └─────────────┘
-   VẤN ĐỀ khi scale ngang:
-      • có 5 server → session ở server A, request rơi vào server B → "chưa đăng nhập"
-      • phải có store chia sẻ (Redis) → mọi request tốn 1 lượt tra store
-      • hệ phân tán/microservices: mỗi service phải truy cập store chung
+```d2 title="Khác biệt nằm ở dữ liệu API dùng để xác thực mỗi request"
+direction: down
+session: Session ID {
+  client: Client
+  api: API
+  store: Shared session store {shape: cylinder}
+  client -> api: Session ID qua cookie
+  api -> store: Tra phiên còn hiệu lực
+}
+jwt: Access JWT tự chứa {
+  client: Client
+  api: API
+  verifier: Khóa xác minh và policy của API
+  client -> api: Access JWT qua Authorization
+  api -> verifier: Kiểm chữ ký và claims cục bộ
+}
 ```
 
-```
-KIẾN TRÚC JWT (stateless):
-   login → server KÝ một JWT chứa {sub, role, exp} → trả về cho client
-   mỗi request → server chỉ VERIFY chữ ký (toán cục bộ) → biết user NGAY
-   ┌────────┐  JWT   ┌────────┐  verify cục bộ (không tra store)
-   │ client │ ─────▶ │ server │ ──✓ biết user, quyền, hạn dùng
-   └────────┘        └────────┘
-   ĐƯỢC:
-      • server nào cũng verify được (chỉ cần khoá/khoá-công-khai) → scale ngang dễ
-      • không cần store chung cho mỗi request → bớt một điểm nghẽn & một round-trip
-      • microservices: phát một JWT, mọi service tự verify (xem Cryptography)
-```
+Ở cả hai mô hình, API vẫn phải kiểm quyền cho thao tác. JWT chỉ bỏ bước tra session trong mô hình xác minh offline; nếu cần thu hồi tức thì hoặc lấy quyền mới nhất, API có thể vẫn phải tra trạng thái.
 
 > [!NOTE]
 > JWT không "tốt hơn" session — nó **đánh đổi**: bỏ được store tra-cứu-mỗi-request, nhưng đổi lại mất khả năng *thu hồi tức thì* (token đã ký thì còn hiệu lực tới khi hết hạn). Đây là trục đánh đổi trung tâm, mổ kỹ ở [Session vs Token](/fundamentals/session-vs-token/) và [Revocation & Logout](/lifecycle/revocation-and-logout/).
@@ -86,30 +71,21 @@ KIẾN TRÚC JWT (stateless):
 
 ## 3. Giải phẫu nhanh: 3 phần, một chuỗi tự chứa
 
-```
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4
-gRG9lIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE1MTYyNDI2MjJ9.zDX8Th
-hog1JE4hTGFG97syI56W_nk0NTQb6KHRdjaDM
-└──────── HEADER ───────┘ └──────────────── PAYLOAD ───────────────┘ └─ SIGNATURE ─┘
-        (alg, typ)              (claims: sub, role, exp...)          (HMAC/RSA...)
+`BASE64URL(header).BASE64URL(payload).BASE64URL(signature)` — ba đoạn nối bằng hai dấu chấm. Ví dụ chi tiết từng byte ở [Cấu trúc JWT](/fundamentals/jwt-structure/).
+
+Token minh họa đã hết hạn; ba phần nằm trên cùng một dòng:
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE1MTYyNDI2MjJ9.zDX8Thhog1JE4hTGFG97syI56W_nk0NTQb6KHRdjaDM
 ```
 
-```
-HEADER    {"alg":"HS256","typ":"JWT"}         → token này ký bằng thuật toán gì
-PAYLOAD   {"sub":"1234567890","role":"admin",  → token NÓI GÌ (claims)
-           "iat":1516239022,"exp":1516242622}
-SIGNATURE HMAC-SHA256(base64url(header)+"."+base64url(payload), secret)
-                                                → bằng chứng chống sửa
-```
+| Phần | Độ dài trong ví dụ | Nội dung |
+| --- | --- | --- |
+| Header | 36 ký tự | Metadata `alg=HS256`, `typ=JWT` |
+| Payload | 116 ký tự | Claims `sub`, `name`, `role`, `iat`, `exp` |
+| Signature | 43 ký tự | MAC dạng Base64URL |
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  Điều dễ gây sốc với người mới: header và payload chỉ là JSON được        │
-│  base64url — AI CŨNG GIẢI RA ĐỌC ĐƯỢC (dán lên jwt.io là thấy).           │
-│ base64url KHÔNG phải mã hoá. JWT (dạng JWS) bảo vệ TOÀN VẸN, không bí mật.│
-│  → không bao giờ để mật khẩu/PII/secret trong payload. (xem §10, §4)      │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Base64URL chỉ đổi biểu diễn: không cần khóa để đọc hai phần đầu của JWS. Dùng token mẫu, không dán token production vào công cụ công cộng.
 
 Doc này không lặp lại phần mổ byte — chi tiết base64url, compact serialization, từng byte chữ ký ở [Cấu trúc JWT — Deep Dive](/fundamentals/jwt-structure/) và [Chữ ký số — Deep Dive](/internals/signature-deep-dive/).
 
@@ -134,14 +110,10 @@ QUAN HỆ:
    JWK:  {"kty":"RSA","n":"...","e":"AQAB"} → mô tả khoá, dùng cho JWKS endpoint
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  KHI NÀO CẦN JWE (mã hoá) THAY VÌ JWS (ký):                               │
-│     JWS đủ cho 99% auth: ta chỉ cần "không bị giả", không cần giấu claims.│
-│     JWE khi token BẮT BUỘC chứa dữ liệu nhạy cảm mà bên trung gian không  │
-│     được đọc (hiếm — tốt hơn là ĐỪNG nhét dữ liệu nhạy cảm vào token).    │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Nhu cầu | Chọn |
+| --- | --- |
+| Xác minh nguồn và tính toàn vẹn; claims không cần giấu | JWS |
+| Bên nhận cần đọc dữ liệu mà các bên trung gian không được thấy | Cân nhắc JWE; trước hết kiểm tra có thể bỏ dữ liệu nhạy cảm khỏi token không |
 
 > [!TIP]
 > Khi ai đó nói "JWT có mã hoá không?" — câu trả lời chuẩn: JWT bạn dùng hằng ngày là **JWS (chỉ ký, đọc được)**. Muốn mã hoá phải dùng **JWE**, và thường thì không nên — thay vì mã hoá token để giấu PII, hãy đừng đặt PII vào token. Chi tiết JWE ở [JWE — Token mã hoá](/cryptography/jwe-encrypted-token/), JWK ở [JWK & JWKS — Deep Dive](/cryptography/jwk-and-jwks/).
@@ -165,15 +137,14 @@ client -> issuer: "Xin access token mới bằng refresh token, nếu có"
 issuer -> client: "Access token mới nếu phiên còn hiệu lực" {style.stroke-dash: 4}
 ```
 
-```
-6 GIAI ĐOẠN (mỗi giai đoạn có bài deep-dive riêng):
-   ① CẤP      auth server ký JWT sau khi xác thực   → Issuing Token
-   ② TRUYỀN   gửi trong header Authorization: Bearer → HTTP transport
-   ③ DÙNG     mỗi API verify cục bộ                   → Token Validation Flow
-   ④ HẾT HẠN  exp tới → token vô hiệu                 → Expiration & Renewal
-   ⑤ LÀM MỚI  refresh token đổi lấy access mới        → Access vs Refresh
-   ⑥ THU HỒI  (khó với JWT thuần) denylist/TTL ngắn   → Revocation & Logout
-```
+| Giai đoạn | Bài liên quan |
+| --- | --- |
+| Cấp | [Issuing token](/lifecycle/issuing-token/) |
+| Truyền | [HTTP transport](/implementation/http-transport-and-storage/) |
+| Verify | [Token validation flow](/internals/token-validation-flow/) |
+| Lưu | [Secure storage](/security/secure-storage/) |
+| Gia hạn | [Expiration and renewal](/lifecycle/expiration-and-renewal/) |
+| Thu hồi | [Revocation and logout](/lifecycle/revocation-and-logout/) |
 
 > [!IMPORTANT]
 > Điểm khiến JWT khác session nhất nằm ở giai đoạn ③ và ⑥: verify **cục bộ** (không tra store) là siêu năng lực của JWT, nhưng chính nó khiến **thu hồi tức thì khó** — vì server không "nắm" token nào đang sống. Đây là lý do mô hình chuẩn dùng access TTL ngắn + refresh token (xem [Access vs Refresh](/lifecycle/access-token-vs-refresh-token/)).
@@ -184,27 +155,15 @@ issuer -> client: "Access token mới nếu phiên còn hiệu lực" {style.str
 
 "Tự chứa" không miễn phí: token mang theo claims nên to hơn một session id, và đi kèm MỌI request.
 
-```
-ĐO THẬT (token ví dụ ở §3):
-   header  = 36 ký tự
-   payload = 116 ký tự  (sub, name, role, iat, exp)
-   sig     = 43 ký tự   (HMAC-SHA256)
-   ─────────────────────
-   TỔNG    = 197 byte    cho MỘT access token điển hình
+| Thành phần | Độ dài của ví dụ trên |
+| --- | --- |
+| Header | 36 byte |
+| Payload | 116 byte |
+| Signature | 43 byte |
+| Hai dấu chấm | 2 byte |
+| Tổng | 197 byte |
 
-So sánh:
-   session id (32 byte ngẫu nhiên, base64url) = 43 byte
-   JWT tối thiểu (chỉ sub + exp + sig)        = 120 byte
-   JWT "béo" (nhiều claim, dùng RS256 sig)    = 800–1500+ byte
-```
-
-```
-HỆ QUẢ THỰC TẾ:
-   • JWT đi kèm MỖI request → 197 byte × hàng triệu request = băng thông đáng kể
-   • cookie giới hạn ~4KB: JWT 197 byte = 4.8% một cookie (ổn); JWT 1.5KB = 37%
-   • header HTTP có giới hạn (8KB nhiều server) → JWT quá béo gây 431 Request Header Too Large
-   • RS256 chữ ký 256 byte → token to hơn HS256 đáng kể
-```
+Token đi cùng mỗi request, nên kích thước ảnh hưởng tổng băng thông và giới hạn header/cookie. Đo theo payload và thuật toán thực tế; ví dụ signature RSA-2048 dài 342 ký tự Base64URL, còn HS256 dài 43.
 
 > [!WARNING]
 > Cám dỗ lớn nhất của người mới: "token tự chứa nên nhét luôn cả profile, danh sách quyền chi tiết, dữ liệu giỏ hàng vào cho khỏi query". Đừng. Mỗi byte thêm vào payload đi kèm **mọi request mãi mãi** cho tới khi token hết hạn, và claims trong token là **ảnh chụp đông cứng** — sửa quyền ở DB không cập nhật được token đã phát. Giữ payload tối thiểu (xem [Claims — Deep Dive](/fundamentals/claims/)).
@@ -257,14 +216,7 @@ JWT bị lạm dụng nhiều. Có những chỗ session cookie truyền thống
     bỏ exp = không thu hồi được + lộ là vĩnh viễn → đừng.
 ```
 
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  PHÉP THỬ NHANH: "Tôi có CẦN verify cục bộ ở nhiều nơi không?"               │
-│     CÓ  → JWT hợp lý (scale, phân tán, federation).                          │
-│     KHÔNG (một backend, cần revoke tức thì) → session cookie thường tốt hơn. │
-│  Đừng chọn JWT chỉ vì "nghe hiện đại" — chọn vì đánh đổi của nó hợp bài toán.│
-└──────────────────────────────────────────────────────────────────────────────┘
-```
+Nếu chỉ có một backend và phải thu hồi phiên ngay, bắt đầu với session. Nếu nhiều dịch vụ cần tự xác minh access token, cân nhắc JWT và quyết định rõ cách thu hồi.
 
 > [!IMPORTANT]
 > Một "anti-pattern kiến trúc" rất phổ biến: dùng JWT cho phiên web một-server rồi thêm denylist tra Redis mỗi request để "revoke được". Lúc đó bạn đã trả cái giá phức tạp của JWT (đồng bộ khoá, exp, refresh) **lẫn** cái giá của session (tra store mỗi request) — tệ hơn cả hai. Nếu cần revoke tức thì trong hệ đơn giản, dùng session.
@@ -273,19 +225,12 @@ JWT bị lạm dụng nhiều. Có những chỗ session cookie truyền thống
 
 ## 9. JWT so với các loại token khác
 
-```
-┌──────────────────┬─────────────────────────┬─────────────────────────────────┐
-│ Loại token       │ Verify thế nào          │ Đặc tính                        │
-├──────────────────┼─────────────────────────┼─────────────────────────────────┤
-│ JWT (JWS)        │ verify chữ ký CỤC BỘ    │ tự chứa, stateless, khó revoke  │
-│ Opaque token     │ TRA store/introspect    │ revoke tức thì, cần round-trip  │
-│  (session id)    │                         │ store; không tự đọc được        │
-│ JWE              │ giải mã + verify        │ như JWT nhưng nội dung bí mật   │
-│ SAML assertion   │ verify chữ ký XML       │ XML, nặng, dùng SSO doanh nghiệp│
-│ PASETO           │ verify (versioned)      │ "JWT an toàn hơn", ít cấu hình  │
-│                  │                         │ nguy hiểm (không có alg:none)   │
-└──────────────────┴─────────────────────────┴─────────────────────────────────┘
-```
+| Loại token | Bên nhận kiểm bằng cách nào? | Đặc tính |
+| --- | --- | --- |
+| JWT dạng JWS | Verify chữ ký bằng khóa tin cậy rồi kiểm claims | Tự chứa; có thể verify cục bộ |
+| Session ID | Tra session store | Opaque; dễ vô hiệu phiên tại store |
+| Opaque access token | Tra store hoặc gọi introspection endpoint theo thiết kế | Không tự mô tả cho client; hiệu lực do hệ thống cấp quản lý |
+| JWT dạng JWE | Giải mã và xác thực tag bằng khóa phù hợp | Giấu nội dung với bên không có khóa giải mã |
 
 ```
 TRỤC PHÂN BIỆT QUAN TRỌNG NHẤT — verify cục bộ vs tra store:
@@ -340,24 +285,9 @@ HIỂU LẦM 3: "JWT luôn tốt hơn session vì nó hiện đại/stateless"
 
 ## 12. Tóm tắt — Cheat sheet
 
-```
-┌─────────────────────────── JWT TRONG MỘT KHUNG ────────────────────────────┐
-│                                                                            │
-│  JWT = JSON claims + đóng gói gọn + KÝ (không mã hoá)                      │
-│        → TỰ CHỨA (đọc thẳng ra) + CHỐNG SỬA (verify chữ ký cục bộ)         │
-│                                                                            │
-│  HỌ JOSE:  JWT≈JWS (ký, đọc được) · JWE (mã hoá) · JWK (khoá)              │
-│                                                                            │
-│  ĐÁNH ĐỔI CỐT LÕI:                                                         │
-│     ĐƯỢC : verify cục bộ, không tra store → scale/phân tán/federation      │
-│     MẤT  : thu hồi tức thì khó (token sống tới exp) + token to hơn         │
-│                                                                            │
-│  DÙNG khi : API stateless, microservices, SSO/OIDC, M2M                    │
-│  TRÁNH khi: web một-server cần revoke tức thì, chứa dữ liệu nhạy cảm       │
-│                                                                            │
-│  MẪU CHUẨN: access JWT (ngắn, stateless) + refresh token (dài, revoke được)│
-└────────────────────────────────────────────────────────────────────────────┘
-```
+- **Chọn JWT** khi nhiều bên cần tự xác minh. Scope, audience và TTL phải phù hợp với từng API.
+- **Chọn session** khi cần một nguồn trạng thái phiên tập trung và dễ thu hồi.
+- **Dù chọn gì:** kiểm quyền theo thao tác, truyền qua TLS và không ghi token vào log.
 
 ```
 3 NGUYÊN TẮC GHIM:

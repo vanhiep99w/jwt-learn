@@ -37,14 +37,11 @@ Nhiều đội tin rằng phần khó nhất của JWT là *ký và verify* đú
 
 Để thấy ba hướng rò phổ biến nhất, không cần phải dựng kịch bản; chỉ cần nhìn chỗ token dễ lọt ra ngoài:
 
-```diagram
-TRÊN URL          access_token=eyJ...?token=...
-                    → access log của server/proxy/CDN giữ hàng tháng, rò qua Referer
-TRONG STORAGE     refresh_token nằm localStorage
-                    → mọi đoạn JS trên trang (kể cả thư viện bên thứ ba bị nhiễm) đọc được
-COOKIE THIẾU cờ   Set-Cookie: token=... (không có Secure)
-                    → gửi qua HTTP, bị sniff trên Wi-Fi công cộng
-```
+| Điểm rò rỉ | Phòng thủ |
+| --- | --- |
+| URL, history hoặc access log | Không đưa token vào path hay query; redact Authorization/Cookie trong log |
+| Browser storage JavaScript đọc được | Không persist refresh token ở localStorage; cân nhắc BFF |
+| Kênh truyền không mã hóa | TLS ở mọi chặng chứa credential |
 
 Cả ba đều không liên quan gì tới ký/verify. Chúng thuộc về *truyền* và *lưu*. Câu hỏi thực mà doc này giải: **truyền token qua header thế nào cho an toàn, và cất ở đâu để không bị ăn cắp** — ngay cả khi chữ ký hoàn hảo.
 
@@ -91,10 +88,10 @@ Hai câu hỏi này tương tác nhau: nếu gửi qua <code>Authorization</code
 
 Một cách tư duy hữu ích: **ai là người chủ động gắn token vào request?**
 
-```diagram
-Authorization: Bearer   →  CODE của BẠN chủ động gắn (đọc token từ đâu đó rồi set header)
-Cookie                  →  TRÌNH DUYỆT tự động gắn (bạn không viết dòng nào)
-```
+| Kênh gửi | Ai gắn credential? | Quyết định còn lại |
+| --- | --- | --- |
+| Authorization Bearer | Client chủ động gắn header | Lưu token ở đâu và không ghi header vào log |
+| Cookie | Trình duyệt tự gắn theo ngữ cảnh và thuộc tính cookie | Đặt phạm vi, TTL và CSRF protection phù hợp |
 
 "Trình duyệt tự gắn" chính là gốc rễ của CSRF: site độc có thể khiến trình duyệt nạn nhân gửi request *kèm cookie* mà không cần đọc được cookie. Ngược lại, "code của bạn chủ động gắn" nghĩa là site độc không thể gắn `Authorization` thay bạn — nên Bearer miễn nhiễm CSRF một cách tự nhiên.
 
@@ -142,13 +139,7 @@ function bearerToken(req) {
 | Hợp API không-trình-duyệt (mobile, service-to-service) | Token phải nằm nơi JS đọc được → cân nhắc XSS |
 | Tường minh, dễ debug (thấy rõ header) | Không tự bền qua reload (nếu để memory) |
 
-```diagram
-CSRF cần điều gì để thành công?
-   → request tự động kèm "thứ chứng minh danh tính" mà nạn nhân không hay biết
-   → cookie thỏa điều này (trình duyệt tự gửi)
-   → Authorization header KHÔNG (site độc không set được header này cross-origin)
-Kết luận: dùng Bearer cho access token = miễn CSRF gần như tự nhiên.
-```
+CSRF khai thác việc trình duyệt tự đính kèm credential, chẳng hạn cookie. Bearer header do app chủ động gắn không có cùng hành vi đó, nhưng vẫn cần bảo vệ XSS và xác minh quyền ở API.
 
 > [!TIP]
 > `Authorization: Bearer` là lựa chọn mặc định cho **access token** của API. Vì trình duyệt không tự gửi header này, kẻ tấn công không thể lợi dụng CSRF để "mượn" phiên người dùng như với cookie. Đổi lại, token phải nằm nơi JS truy cập được — nên để ở **memory** thay vì `localStorage` (xem [mục 9](#9-ma-trận-nơi-lưu-token)).
@@ -187,15 +178,11 @@ Thiếu <code>HttpOnly</code> là sai lầm nghiêm trọng nhất: cookie trở
 
 ### 5.2 SameSite và cross-site
 
-```diagram
-SameSite=Strict  → cookie KHÔNG gửi khi điều hướng từ site khác sang
-                    (an toàn nhất, nhưng phá vỡ link từ ngoài vào — vd click link
-                     trong email tới trang cần đăng nhập sẽ thấy như chưa login)
-SameSite=Lax      → gửi khi điều hướng top-level GET (click link), KHÔNG gửi cho
-                    request ngầm cross-site (img/form ẩn, POST cross-site) → cân bằng tốt
-SameSite=None     → gửi cả cross-site, BẮT BUỘC kèm Secure
-                    (chỉ dùng khi frontend & API khác site và thật sự cần)
-```
+| `SameSite` | Hành vi cross-site |
+| --- | --- |
+| `Strict` | Không gửi cookie trong ngữ cảnh cross-site |
+| `Lax` | Có thể gửi trên một số top-level navigation dùng method an toàn; không dùng GET để thay đổi trạng thái |
+| `None` | Cho phép sử dụng cross-site; trình duyệt yêu cầu `Secure` và có thể áp policy chặn thêm |
 
 | Mức | Gửi khi click link từ site khác? | Gửi với POST/iframe cross-site? | CSRF |
 |-----|-----------------------------------|----------------------------------|------|
@@ -210,11 +197,10 @@ SameSite=None     → gửi cả cross-site, BẮT BUỘC kèm Secure
 
 Trình duyệt hiện đại hiểu hai tiền tố tên cookie mang ý nghĩa ràng buộc bảo mật do chính trình duyệt ép:
 
-```diagram
-__Secure-refresh_token   → trình duyệt CHỈ chấp nhận nếu cookie có cờ Secure (set qua HTTPS)
-__Host-refresh_token     → mạnh hơn: phải Secure + KHÔNG có Domain + Path=/ + set từ HTTPS
-                           → cookie "ghim" vào đúng host, subdomain không ghi đè được
-```
+| Tiền tố | Yêu cầu |
+| --- | --- |
+| `__Secure-` | Đặt từ origin bảo mật, có `Secure` |
+| `__Host-` | Như trên, thêm `Path=/` và không có `Domain` |
 
 ```javascript
 // Cookie host-only được trình duyệt ép cứng các ràng buộc bảo mật
@@ -236,15 +222,8 @@ Tiền tố <code>__Host-</code> là một lớp phòng thủ "miễn phí": nga
 
 Đặt token vào query string (`?token=eyJ...` hay `?access_token=...`) là một trong những rò rỉ phổ biến và nguy hiểm nhất.
 
-```diagram
-GET /api/orders?token=eyJhbGci...  ← SAI
-       │
-       ├── ghi vào access log của server/proxy/CDN         → lộ trong log (giữ hàng tháng)
-       ├── ghi vào lịch sử trình duyệt + bookmark           → lộ trên máy client dùng chung
-       ├── gửi qua header Referer khi load tài nguyên ngoài → lộ sang bên thứ 3 (ads/analytics)
-       ├── nằm trong URL share (copy gửi chat/email)        → lộ qua kênh không kiểm soát
-       └── cache bởi proxy trung gian                       → lộ cho người dùng khác sau NAT
-```
+- URL có thể lọt vào access log, history, bookmark, chia sẻ link hoặc Referer.
+- Proxy/CDN có thể ghi hoặc cache URL theo cấu hình. Không đặt Bearer token trong URL dù dùng HTTPS.
 
 **Đường rò qua `Referer` rất tinh vi.** Khi trang `https://app.example.com/page?token=eyJ...` load một ảnh hoặc script từ bên thứ ba, trình duyệt mặc định gắn header `Referer: https://app.example.com/page?token=eyJ...` — token bay thẳng sang server của bên thứ ba (CDN ảnh, mạng quảng cáo, công cụ analytics). Dù bạn đặt `Referrer-Policy: no-referrer` để giảm thiểu, **đừng bao giờ** dựa vào đó: gốc rễ vẫn là token không nên ở URL.
 
@@ -257,11 +236,7 @@ GET /api/orders?token=eyJhbGci...  ← SAI
 
 Mọi biện pháp lưu/truyền ở trên đều vô nghĩa nếu token đi qua kết nối không mã hóa. Token là "bearer credential" — ai cầm được là dùng được — nên việc nghe lén trên đường truyền = chiếm phiên.
 
-```diagram
-KHÔNG TLS:   client ──(HTTP, plaintext)──▶ attacker (cùng Wi-Fi) đọc token ──▶ server
-CÓ TLS:      client ──(HTTPS, mã hóa)────▶ attacker chỉ thấy bytes ngẫu nhiên ──▶ server
-CÓ HSTS:     trình duyệt TỪ CHỐI hạ cấp về HTTP → chống SSL-strip / chuyển hướng ép HTTP
-```
+TLS bảo vệ header và body khi đi qua mạng giữa hai điểm kết thúc TLS. Nó không ngăn token xuất hiện trong log hoặc bị đọc ở endpoint; mỗi hop xử lý token vẫn phải được bảo vệ.
 
 ```text
 # Server gửi header HSTS để trình duyệt nhớ "chỉ dùng HTTPS với host này"
@@ -284,26 +259,14 @@ Một sai lầm tinh vi: server lắng nghe cả cổng 80 (HTTP) "để redirec
 
 Chọn nơi truyền/lưu thực chất là chọn phòng thủ trước hai mối đe dọa khác nhau. Hiểu rõ hai cái này là chìa khóa của cả doc.
 
-```diagram
-XSS (Cross-Site Scripting)              CSRF (Cross-Site Request Forgery)
-───────────────────────────            ──────────────────────────────────
-Kẻ tấn công chạy JS TRONG trang bạn     Site độc khiến trình duyệt nạn nhân
-→ đọc mọi thứ JS đọc được               TỰ GỬI request kèm cookie sẵn có
-→ localStorage, biến JS, cookie KHÔNG   → lợi dụng việc cookie TỰ GỬI
-   HttpOnly đều bị đọc                   → KHÔNG đọc được token, chỉ "mượn" phiên
-PHÒNG: HttpOnly cookie (JS không đọc),  PHÒNG: SameSite cookie, CSRF token,
-       CSP, sanitize/escape input              dùng Authorization header (không tự gửi)
-```
+| Rủi ro | Điều cần bảo vệ | Biện pháp |
+| --- | --- | --- |
+| XSS | Script không tin cậy chạy trong origin | Encode/sanitize, CSP; để OAuth token ở BFF nếu phù hợp |
+| CSRF | Request thay đổi dữ liệu tự kèm cookie | Kiểm Origin và CSRF token; đặt SameSite theo thiết kế |
 
 Điểm mấu chốt thường bị nhầm:
 
-```diagram
-"Để token ở cookie HttpOnly" CHỐNG XSS đọc token   ✅
-                              nhưng MỞ ra rủi ro CSRF (cookie tự gửi)  ⚠
-"Để token ở Authorization"    CHỐNG CSRF tự nhiên   ✅
-                              nhưng token phải nằm nơi JS đọc → cân nhắc XSS  ⚠
-→ Không lựa chọn nào "an toàn tuyệt đối"; phải kết hợp (mục 10).
-```
+Cookie `HttpOnly` ngăn đọc trực tiếp, không ngăn request dùng phiên. Bearer header do app gắn giảm một dạng CSRF nhưng không giải quyết XSS.
 
 | | Cookie thường | Cookie `HttpOnly` | `localStorage` | Memory + Bearer |
 |---|---|---|---|---|
@@ -318,18 +281,10 @@ PHÒNG: HttpOnly cookie (JS không đọc),  PHÒNG: SameSite cookie, CSRF token
 
 Nếu buộc phải dùng cookie cho request làm thay đổi dữ liệu (POST/PUT/DELETE) và `SameSite` không đủ (vd cross-site với `SameSite=None`), thêm một trong hai mẫu chống CSRF:
 
-```diagram
-SYNCHRONIZER TOKEN (server giữ trạng thái)
-  server tạo csrf_token, gắn vào form/trang  →  client gửi lại trong header/body
-  server so khớp với giá trị nó lưu cho phiên  →  khớp mới chấp nhận
-  → mạnh, nhưng server phải lưu token theo phiên
-
-DOUBLE-SUBMIT COOKIE (không trạng thái)
-  server set cookie csrf=abc (KHÔNG HttpOnly để JS đọc được)
-  client đọc cookie, gửi LẠI giá trị đó trong header X-CSRF-Token
-  server so khớp cookie vs header  →  khớp mới chấp nhận
-  → site độc không đọc được cookie cross-site nên không điền đúng header
-```
+| Mô hình CSRF token | Server kiểm gì? |
+| --- | --- |
+| Synchronizer token | Giá trị client gửi khớp giá trị gắn với phiên phía server |
+| Signed double-submit | Token gửi lại khớp, chữ ký hợp lệ và giá trị ràng buộc với phiên; không chỉ so bằng nhau hai trường |
 
 ```javascript
 // Double-submit: client đọc cookie csrf (không HttpOnly) và gửi lại trong header
@@ -478,14 +433,13 @@ Access-Control-Allow-Credentials: true                 ← cho cookie đi kèm
 Access-Control-Allow-Headers: authorization, content-type
 ```
 
-```diagram
-QUY TẮC CORS QUAN TRỌNG:
-□ credentials: true (gửi cookie) ⇒ origin PHẢI là allowlist cụ thể, KHÔNG được '*'
-□ Trình duyệt sẽ TỪ CHỐI '*' + credentials → cookie không gửi được
-□ Client fetch phải có credentials: 'include' để cookie đi kèm
-□ Trả đúng Access-Control-Allow-Headers cho header tùy chỉnh (Authorization, X-CSRF-Token)
-□ Preflight OPTIONS phải trả 2xx; cân nhắc maxAge để cache, giảm OPTIONS lặp
-```
+**QUY TẮC CORS QUAN TRỌNG**
+
+- [ ] credentials: true (gửi cookie) ⇒ origin PHẢI là allowlist cụ thể, KHÔNG được '*'
+- [ ] Trình duyệt sẽ TỪ CHỐI '*' + credentials → cookie không gửi được
+- [ ] Client fetch phải có credentials: 'include' để cookie đi kèm
+- [ ] Trả đúng Access-Control-Allow-Headers cho header tùy chỉnh (Authorization, X-CSRF-Token)
+- [ ] Preflight OPTIONS phải trả 2xx; cân nhắc maxAge để cache, giảm OPTIONS lặp
 
 <Callout type="warn">
 Đặt <code>Access-Control-Allow-Origin: *</code> cùng <code>credentials: true</code> vừa bị trình duyệt chặn, vừa nguy hiểm nếu vô hiệu hóa kiểm tra. Luôn dùng <b>allowlist origin cụ thể</b> khi cần gửi cookie/credentials cross-origin — và <b>đừng</b> phản chiếu mù (reflect) <code>Origin</code> của request vào header trả về mà không kiểm tra allowlist. Nếu frontend và API cùng site (vd qua reverse proxy chung domain), bạn tránh được phần lớn phức tạp CORS lẫn cross-site cookie.
@@ -497,12 +451,11 @@ QUY TẮC CORS QUAN TRỌNG:
 
 Mobile không có `localStorage`/cookie như web; dùng kho an toàn của OS:
 
-```diagram
-iOS      → Keychain (mã hóa, gắn với thiết bị, có thể yêu cầu Face/Touch ID)
-Android  → Keystore / EncryptedSharedPreferences
-React Native → expo-secure-store / react-native-keychain (bọc hai cái trên)
-KHÔNG dùng: AsyncStorage / SharedPreferences thường (plaintext, app khác/đọc được khi root)
-```
+| Client | Nơi giữ credential cần persist |
+| --- | --- |
+| iOS | Keychain |
+| Android | Cơ chế secure storage dựa trên Android Keystore |
+| React Native | Thư viện dùng backend native phù hợp trên hai hệ điều hành |
 
 | Nên | Tránh |
 |-----|-------|
@@ -520,23 +473,13 @@ KHÔNG dùng: AsyncStorage / SharedPreferences thường (plaintext, app khác/�
 
 ### 13.1 Proxy/CDN cắt header quá dài
 
-```diagram
-Token RS256 có payload lớn (nhiều claim/role) → Authorization header > giới hạn proxy
-  Nginx mặc định: large_client_header_buffers 4 8k  → header > 8KB bị từ chối/cắt
-  Hậu quả: server nhận token thiếu → "malformed token" → 401 khó hiểu
-Khắc phục: giảm claim trong token (đẩy chi tiết sang lookup theo sub), hoặc nới buffer proxy.
-```
+Kiểm giới hạn kích thước header thực trên từng proxy, CDN và server. Khi `Authorization` quá lớn, trung gian có thể từ chối request; hãy giảm claims thay vì giả định header luôn được truyền nguyên vẹn.
 
 ### 13.2 Cookie không gửi vì SameSite/secure sai môi trường
 
-```diagram
-Triệu chứng: login OK, nhưng /auth/refresh luôn 401 "missing cookie"
-Nguyên nhân thường gặp:
-  - Secure: true nhưng dev chạy http://localhost (cookie Secure không set qua HTTP) → cookie biến mất
-  - SameSite: 'none' nhưng quên Secure → trình duyệt loại bỏ cookie
-  - Frontend khác site với API nhưng cookie SameSite=Lax → cookie không gửi cross-site
-Cách soi: DevTools → Application → Cookies, và tab Network xem cookie có trong request không.
-```
+- Kiểm `Set-Cookie` có bị browser từ chối vì `Secure`, `SameSite`, `Domain` hoặc `Path` không.
+- Kiểm request refresh có đúng origin/URL và chế độ credentials theo mô hình CORS không.
+- Kiểm cookie còn hạn; xem network panel với credential mẫu, không chụp hoặc chia sẻ raw token.
 
 ### 13.3 Token đúng nhưng "biến mất" sau reload
 
@@ -594,36 +537,39 @@ Không nên cho web. Refresh sống lâu, nếu để nơi JS đọc được (�
 
 ## 16. Checklist transport & storage
 
-```diagram
-TRUYỀN:
-□ Access token gửi qua Authorization: Bearer (không qua URL/query)
-□ Refresh token gửi qua cookie HttpOnly (path giới hạn; cân nhắc __Host-/__Secure-)
-□ Mọi token chỉ đi qua HTTPS/TLS; bật HSTS (includeSubDomains)
-□ KHÔNG bao giờ đặt token trên URL/query string
-□ Không nhận token ở cổng HTTP (kể cả để redirect)
+**TRUYỀN**
 
-COOKIE (nếu dùng):
-□ HttpOnly + Secure + SameSite (Lax mặc định; None chỉ khi cross-site + kèm Secure)
-□ Path giới hạn; maxAge ~ TTL token; cân nhắc tiền tố __Host-
-□ KHÔNG set Domain rộng nếu không cần share subdomain
-□ SameSite=None ⇒ thêm chống CSRF (double-submit/synchronizer)
+- [ ] Access token gửi qua Authorization: Bearer (không qua URL/query)
+- [ ] Refresh token gửi qua cookie HttpOnly (path giới hạn; cân nhắc __Host-/__Secure-)
+- [ ] Mọi token chỉ đi qua HTTPS/TLS; bật HSTS (includeSubDomains)
+- [ ] KHÔNG bao giờ đặt token trên URL/query string
+- [ ] Không nhận token ở cổng HTTP (kể cả để redirect)
 
-LƯU:
-□ Access token ở memory (biến JS), KHÔNG localStorage/sessionStorage/IndexedDB
-□ Refresh token ở cookie HttpOnly, KHÔNG localStorage/sessionStorage
-□ Mobile: Keychain/Keystore, không plaintext storage
-□ Có silent refresh để khôi phục access sau reload
+**COOKIE (nếu dùng)**
 
-CROSS-ORIGIN:
-□ CORS origin allowlist cụ thể (không '*' khi credentials; không reflect mù Origin)
-□ credentials: true ở server + credentials:'include' ở client nếu dùng cookie
-□ Trả đúng Allow-Headers cho header tùy chỉnh; cache preflight (maxAge)
+- [ ] HttpOnly + Secure + SameSite (Lax mặc định; None chỉ khi cross-site + kèm Secure)
+- [ ] Path giới hạn; maxAge ~ TTL token; cân nhắc tiền tố __Host-
+- [ ] KHÔNG set Domain rộng nếu không cần share subdomain
+- [ ] SameSite=None ⇒ thêm chống CSRF (double-submit/synchronizer)
 
-CHỐNG MỐI ĐE DỌA:
-□ XSS: HttpOnly cookie + CSP + escape/sanitize input (đừng để token nơi JS đọc được)
-□ CSRF: SameSite + (Authorization header tránh CSRF tự nhiên) + double-submit khi cross-site
-□ Nghe lén: TLS + HSTS; cờ Secure cho mọi cookie token
-```
+**LƯU**
+
+- [ ] Access token ở memory (biến JS), KHÔNG localStorage/sessionStorage/IndexedDB
+- [ ] Refresh token ở cookie HttpOnly, KHÔNG localStorage/sessionStorage
+- [ ] Mobile: Keychain/Keystore, không plaintext storage
+- [ ] Có silent refresh để khôi phục access sau reload
+
+**CROSS-ORIGIN**
+
+- [ ] CORS origin allowlist cụ thể (không '*' khi credentials; không reflect mù Origin)
+- [ ] credentials: true ở server + credentials:'include' ở client nếu dùng cookie
+- [ ] Trả đúng Allow-Headers cho header tùy chỉnh; cache preflight (maxAge)
+
+**CHỐNG MỐI ĐE DỌA**
+
+- [ ] XSS: HttpOnly cookie + CSP + escape/sanitize input (đừng để token nơi JS đọc được)
+- [ ] CSRF: SameSite + (Authorization header tránh CSRF tự nhiên) + double-submit khi cross-site
+- [ ] Nghe lén: TLS + HSTS; cờ Secure cho mọi cookie token
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Access token → Authorization Bearer + memory; refresh token → cookie HttpOnly+Secure+SameSite (ưu tiên __Host-).</b> Không bao giờ để token trên URL, không bao giờ để token (nhất là refresh) trong localStorage, và mọi thứ đi qua HTTPS+HSTS. Mẫu này phòng cả XSS (refresh không cho JS chạm), CSRF (access không tự gửi), lẫn nghe lén (TLS).

@@ -29,14 +29,7 @@ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MiIsInJvbGUiOiJhZG1pbiJ9.zDX8..
 
 Trông "loằng ngoằng khó đọc" nên nhiều người kết luận: *"nội dung được mã hoá, an toàn để nhét dữ liệu nhạy cảm"*. Đây là **sai lầm bảo mật phổ biến nhất** liên quan tới JWT.
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  SỰ THẬT: phần header và payload chỉ được ENCODE bằng base64url.          │
-│     base64url = ĐỔI CÁCH BIỂU DIỄN, KHÔNG có khoá, KHÔNG giấu gì.         │
-│  → bất kỳ ai cũng decode ngược ra JSON gốc trong vài mili-giây (jwt.io).  │
-│  "khó đọc bằng mắt" ≠ "được bảo mật".                                     │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Header và payload của **JWS** là Base64URL, một dạng biểu diễn không cần khóa để đọc. Không bỏ dữ liệu nhạy cảm vào payload chỉ vì chuỗi token trông khó hiểu.
 
 > [!WARNING]
 > Nếu bạn chỉ lấy đi một điều từ doc này: **JWT (loại JWS bạn dùng hằng ngày) KHÔNG mã hoá payload.** Mọi claim trong token đọc được bởi bất kỳ ai cầm token. Đừng bao giờ đặt mật khẩu, số thẻ, secret, hay PII nhạy cảm vào payload. Doc này giải thích chính xác *vì sao* để bạn không bao giờ quên.
@@ -114,14 +107,7 @@ BƯỚC 4 — tra bảng 64 ký tự:
    ⇒ "Hi!"  →  "SGkh"
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  Ý TƯỞNG CỐT LÕI: base64url chỉ GOM 24 bit dữ liệu thành 4 NHÓM 6 BIT,    │
-│  rồi tra mỗi nhóm ra một ký tự. Không có khoá, không phép toán bí mật.    │
-│  Đảo ngược = làm ngược: ký tự → 6 bit → gộp lại 8 bit → byte → ký tự gốc. │
-│  ⇒ AI CŨNG đảo ngược được. Đây là vì sao payload JWT đọc được.            │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Base64URL chia 24 bit đầu vào thành bốn nhóm 6 bit. Mỗi nhóm tra một ký tự trong bảng mã; không có bước nào dùng khóa bí mật.
 
 ```
 KHI ĐỘ DÀI KHÔNG CHIA HẾT CHO 3 byte:
@@ -178,13 +164,7 @@ echo 'eyJzdWIiOiI0MiIsInJvbGUiOiJhZG1pbiJ9' | base64 -d
 # → {"sub":"42","role":"admin"}
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  KHÔNG có bước nào cần khoá, mật khẩu, hay secret.                        │
-│  → bất kỳ ai chặn/thấy token đều đọc được mọi claim trong payload.        │
-│  Chữ ký (phần 3) KHÔNG ngăn đọc — nó chỉ ngăn SỬA mà không bị phát hiện.  │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Phép decode không cần khóa. Chỉ thử trên token minh họa; đọc được payload không chứng minh chữ ký hoặc claims hợp lệ.
 
 > [!IMPORTANT]
 > `atob`/`base64 -d` chỉ **decode** (đảo ngược encoding) — khác hẳn `verify` (kiểm chữ ký). Decode không cần khoá và *không* chứng minh gì về tính hợp lệ; nó chỉ cho bạn đọc nội dung. Đừng bao giờ dùng dữ liệu decode-mà-chưa-verify để phân quyền (xem [Common Vulnerabilities](/security/common-vulnerabilities/)).
@@ -193,18 +173,9 @@ echo 'eyJzdWIiOiI0MiIsInJvbGUiOiJhZG1pbiJ9' | base64 -d
 
 ## 7. JWS bảo vệ gì: toàn vẹn, không bí mật
 
-```
-JWT (JWS) CHO BẠN:
-   ✓ TOÀN VẸN (integrity): sửa 1 ký tự payload → chữ ký không khớp → verify fail.
-   ✓ XÁC THỰC NGUỒN (authenticity): chỉ bên có khoá ký mới tạo được chữ ký hợp lệ.
-   ✗ BÍ MẬT (confidentiality): KHÔNG — payload đọc được bởi mọi người.
-
-   ┌──────────────────────────────────────────────────────────────┐
-   │  CHỮ KÝ giống NIÊM PHONG trên phong bì TRONG SUỐT:           │
-   │     ai cũng đọc thư bên trong (không bí mật)...              │
-   │     ...nhưng không sửa được mà không làm rách niêm phong.    │
-   └──────────────────────────────────────────────────────────────┘
-```
+- **Toàn vẹn:** sửa header hoặc payload mà giữ chữ ký sẽ làm verify thất bại.
+- **Nguồn:** verifier kiểm bằng khóa tin cậy gắn với issuer.
+- **Không bí mật:** bất kỳ bên nào có JWS đều có thể đọc các claims.
 
 ```
 THÍ NGHIỆM: đổi "role":"user" → "role":"admin" trong payload rồi gửi lại
@@ -222,11 +193,10 @@ THÍ NGHIỆM: đổi "role":"user" → "role":"admin" trong payload rồi gửi
 
 Nếu thật sự cần payload bí mật, JOSE có **JWE** (JSON Web Encryption).
 
-```
-JWS (ký):       header . payload . signature              → 3 phần, ĐỌC ĐƯỢC
-JWE (mã hoá):   header . encKey . iv . ciphertext . tag   → 5 phần, ĐỌC KHÔNG RA
-                                       └── nội dung đã mã hoá AES ──┘
-```
+| Dạng compact | Cấu trúc | Nội dung có đọc trực tiếp được? |
+| --- | --- | --- |
+| JWS | `header.payload.signature` | Có; header/payload chỉ encode |
+| JWE | `header.encryptedKey.iv.ciphertext.tag` | Không đọc được plaintext nếu thiếu khóa giải mã |
 
 ```
 KHI NÀO DÙNG JWE:
@@ -259,14 +229,7 @@ HỆ QUẢ 3 — tin "không ai đọc được nên không cần ký cẩn th�
    (lẫn lộn: integrity và confidentiality là HAI việc khác nhau, cần riêng.)
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  PHÒNG TRÁNH — ghim một câu:                                              │
-│     "Mọi thứ trong payload JWT coi như CÔNG KHAI."                        │
-│  Thiết kế token với giả định kẻ địch đọc được toàn bộ payload → bạn sẽ    │
-│  không bao giờ đặt nhầm dữ liệu nhạy cảm vào đó.                          │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Coi payload JWS là dữ liệu mà người cầm token đọc được. Chỉ đưa claims cần cho API vào token; đừng nhúng mật khẩu, private key hoặc thông tin cá nhân không cần thiết.
 
 > [!WARNING]
 > Hệ quả 3 đặc biệt nguy hiểm vì nó trộn hai khái niệm: ngay cả khi token được mã hoá (JWE), bạn **vẫn phải verify** tính toàn vẹn/chữ ký. Mã hoá giấu nội dung; chữ ký chống giả mạo — cần cả hai cho đúng mục đích, không cái nào thay được cái nào.
@@ -289,21 +252,7 @@ HỆ QUẢ 3 — tin "không ai đọc được nên không cần ký cẩn th�
 
 ## 11. Tóm tắt — Cheat sheet
 
-```
-┌────────────────────── ENCODING vs ENCRYPTION ───────────────────────────┐
-│                                                                         │
-│  ENCODING (base64url)   đổi biểu diễn · KHÔNG khoá · AI CŨNG đảo ngược  │
-│  ENCRYPTION (JWE/AES)   giấu nội dung · CÓ khoá · cần khoá mới đọc      │
-│  HASHING (SHA-256)      vân tay 1 chiều · không lấy lại input           │
-│  SIGNING (HMAC/RSA)     chống sửa + biết ai ký · verify được            │
-│                                                                         │
-│  JWT (JWS) = ENCODING + SIGNING                                         │
-│     → payload ĐỌC ĐƯỢC (không bí mật) NHƯNG không sửa được lén          │
-│     → "phong bì trong suốt có niêm phong"                               │
-│                                                                         │
-│  CẦN BÍ MẬT? → JWE (mã hoá) HOẶC tốt hơn: đừng đặt dữ liệu nhạy cảm vào │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+**Nhớ nhanh:** Base64URL đổi biểu diễn, JWS chứng minh toàn vẹn và nguồn, còn JWE giấu plaintext và kiểm tag xác thực. Ba thao tác giải ba bài toán khác nhau.
 
 ```
 3 NGUYÊN TẮC GHIM:

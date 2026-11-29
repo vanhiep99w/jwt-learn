@@ -25,12 +25,10 @@ description: "Vì sao thu hồi JWT khó (stateless = không có nút tắt), v�
 
 Cả sức mạnh và điểm yếu của JWT nằm ở một câu: **verifier không hỏi ai cả**. Nó kiểm chữ ký + `exp` bằng toán, rồi tin. Điều đó khiến verify nhanh và phân tán — nhưng cũng nghĩa là **không có chỗ nào để bấm "hủy token này ngay"**.
 
-```diagram
-Session truyền thống (stateful):     JWT (stateless):
-   token = id trỏ vào session ở DB      token = TỰ chứa sự thật đã ký
-   logout = xóa session khỏi DB         logout = ... xóa cái gì? token nằm ở CLIENT
-   → revoke TỨC THÌ, đương nhiên         → server không giữ gì để xóa
-```
+| Credential | Vô hiệu tại server |
+| --- | --- |
+| Session ID | Xóa hoặc đánh dấu bản ghi phiên; verifier phải tra trạng thái |
+| Access JWT offline | Verifier không thấy việc logout; token có thể được chấp nhận tới hạn nếu không kiểm thông tin thu hồi |
 
 > [!IMPORTANT]
 > "Đăng xuất" với session là xóa một dòng trong DB. Với JWT thuần, token vẫn hợp lệ về mặt toán học cho tới khi `exp`, dù user đã bấm logout. Thu hồi JWT *trước* `exp` luôn đòi **thêm trạng thái phía server** — tức hy sinh một phần tính stateless. Doc này là về việc chọn hy sinh *bao nhiêu* và *ở đâu*.
@@ -39,13 +37,7 @@ Session truyền thống (stateful):     JWT (stateless):
 
 ## 2. Bốn chiến lược thu hồi
 
-```diagram
-                       stateless ◄──────────────────────────► stateful
-   (1) TTL ngắn        (2) token version    (3) valid_after    (4) denylist jti
-   không trạng thái     1 field/user          1 field/user      N entry/token
-   độ trễ = TTL         revoke NGAY (mọi tk)  revoke NGAY (mọi) revoke NGAY (1 tk)
-   rẻ nhất              rẻ                    rẻ                tốn bộ nhớ nhất
-```
+TTL ngắn nhất về phụ thuộc trạng thái vì không cần lookup. Ba lựa chọn còn lại thêm trạng thái theo user (`tokenVersion`, `tokensValidAfter`) hoặc theo token (`jti`).
 
 | Chiến lược | Thu hồi được gì | Độ trễ | Trạng thái thêm | Lookup mỗi verify |
 |------------|------------------|--------|------------------|--------------------|
@@ -61,17 +53,9 @@ Session truyền thống (stateful):     JWT (stateless):
 
 ## 3. Chiến lược 1: TTL ngắn (thu hồi bằng cách chờ)
 
-```diagram
-Không thật sự "thu hồi" — chỉ giới hạn cửa sổ rủi ro:
-   access TTL 5'  → token bị trộm/cần hủy chỉ còn sống TỐI ĐA 5'
-   logout = client vứt token + refresh bị revoke → access cũ tự chết sau ≤ 5'
-```
+TTL ngắn không phải thu hồi. Nó giới hạn thời gian còn lại của access token; logout cục bộ và thu hồi refresh credential là các thao tác bổ sung.
 
-```diagram
-Độ trễ thu hồi thực tế = thời gian còn lại tới exp (≤ TTL)
-   TTL 5'  → tệ nhất chờ 5' token mới hết hiệu lực
-   TTL 1h  → tệ nhất chờ 1h (thường không chấp nhận được khi đã muốn hủy)
-```
+Giới hạn thời gian còn lại tính từ `exp` và leeway. Nếu TTL là 5 phút, token mới phát có thể còn dùng gần 5 phút sau logout khi API không kiểm revoke.
 
 > [!TIP]
 > Đây là chiến lược **mặc định và rẻ nhất** — giữ nguyên stateless hoàn toàn. Nếu TTL access đủ ngắn (vài phút) và bạn revoke refresh khi logout, thì với phần lớn hệ thống "chờ ≤ vài phút" là chấp nhận được, không cần denylist. Chỉ thêm cơ chế nặng hơn khi nghiệp vụ đòi hủy *tức thì* (tài chính, y tế, lộ token).
@@ -82,19 +66,10 @@ Không thật sự "thu hồi" — chỉ giới hạn cửa sổ rủi ro:
 
 Mỗi token có `jti` duy nhất (xem [Issuing Token §7](/lifecycle/issuing-token/)). Khi cần hủy một token cụ thể, thêm `jti` của nó vào **denylist**; verifier từ chối nếu `jti` có trong đó.
 
-```diagram
-revoke(token):  denylist.add(jti, ttl = exp − now)   // TTL = thời gian còn lại
-verify(token):  nếu denylist.has(jti) → 401
+- Khi thu hồi, ghi `jti` vào denylist đến hết cửa sổ chấp nhận (gồm leeway).
+- Sau khi verify và trước khi xử lý request, API kiểm denylist và từ chối token đã thu hồi.
 
-Mẹo quan trọng: entry denylist tự HẾT HẠN đúng lúc token hết hạn
-   → token hết hạn rồi thì không cần nhớ nữa (exp đã tự lo)
-   → denylist KHÔNG phình vô hạn: kích thước ≈ số token bị revoke CÒN hạn
-```
-
-```diagram
-Lưu ở đâu: Redis (key = "deny:"+jti, EXPIRE = exp−now)
-   verify thêm 1 lần GET Redis (~sub-ms) → đánh đổi stateless lấy revoke tức thì
-```
+Có thể lưu denylist ở Redis. Nếu tra từ xa ở mọi request, đo chi phí và chọn hành vi khi store lỗi; không giả định Redis luôn có độ trễ dưới một mốc cố định.
 
 > [!WARNING]
 > Denylist hiện thực sai sẽ phình mãi (nhớ cả token đã hết hạn). Luôn set TTL cho mỗi entry = thời gian còn lại tới `exp`. Khi đó denylist chỉ chứa token "bị hủy nhưng chưa tới hạn tự nhiên" — một tập nhỏ. Đây là dạng [blacklist](/lifecycle/blacklist-whitelist/) ở tầng token.
@@ -105,22 +80,13 @@ Lưu ở đâu: Redis (key = "deny:"+jti, EXPIRE = exp−now)
 
 Thay vì nhớ từng token, lưu **một mốc thời gian cho mỗi user**: "mọi token cấp trước thời điểm T đều vô hiệu".
 
-```diagram
-Mỗi user có field:  tokensValidAfter (epoch)
-verify(token):  nếu token.iat < user.tokensValidAfter → 401
+Lưu `tokensValidAfter` theo subject. Nếu API tin `iat` sau khi verify và `iat < tokensValidAfter`, từ chối token; quy định rõ cách xử lý token cùng giây hoặc thiếu `iat`.
 
-Logout-mọi-thiết-bị / đổi mật khẩu:
-   set user.tokensValidAfter = now
-   → MỌI token cấp trước now (mọi thiết bị) lập tức vô hiệu
-   → chỉ 1 field/user, không cần liệt kê token
-```
-
-```diagram
-Ví dụ:
-   10:00  user đăng nhập 3 thiết bị → 3 token, iat ∈ {10:00, 10:01, 10:02}
-   10:30  đổi mật khẩu → tokensValidAfter = 10:30
-   → cả 3 token (iat < 10:30) đều bị từ chối ngay ở verify kế tiếp
-```
+| Mốc minh họa | Trạng thái |
+| --- | --- |
+| 10:00–10:02 | Ba thiết bị nhận token trước ranh giới thu hồi |
+| 10:30 | Đổi mật khẩu và đặt `tokensValidAfter` theo policy |
+| Sau 10:30 | Verifier có trạng thái mới từ chối các token vừa nêu; cấp mới sau xác thực |
 
 > [!TIP]
 > Đây là cách **đăng xuất mọi thiết bị** rẻ và sạch nhất: O(1) bộ nhớ mỗi user, không denylist phình. Hợp hoàn hảo cho các sự kiện "hủy toàn bộ phiên": đổi mật khẩu, nghi ngờ tài khoản bị chiếm, user bấm "đăng xuất khắp nơi". Cần tra `tokensValidAfter` của user mỗi verify (1 lookup) — đánh đổi tương tự denylist nhưng O(1)/user.
@@ -131,14 +97,7 @@ Ví dụ:
 
 Biến thể của valid_after, dùng **số đếm** thay vì thời gian — tránh phụ thuộc đồng hồ.
 
-```diagram
-Mỗi user có field:  tokenVersion (số nguyên)
-cấp token:   nhét claim  ver = user.tokenVersion
-verify:      nếu token.ver != user.tokenVersion → 401
-
-Hủy mọi token:  user.tokenVersion += 1
-   → mọi token mang ver cũ lập tức vô hiệu; token mới cấp mang ver mới
-```
+Issuer đặt claim version khi cấp. API đối chiếu với `tokenVersion` hiện hành; khi cần thu hồi theo user, tăng version và xử lý cache để trạng thái mới đến verifier đúng hạn.
 
 | | valid_after (iat) | token version |
 |---|--------------------|----------------|
@@ -171,16 +130,16 @@ revoke -> now: Có, ví dụ denylist hoặc tokenVersion
 revoke -> expiry: Không
 ```
 
-```diagram
-MỘT THIẾT BỊ (logout thường):
-   • revoke refresh token của session đó (xóa khỏi store)  → không gia hạn được nữa
-   • client xóa access khỏi memory
-   • access còn hạn? → tự chết sau ≤ TTL (hoặc denylist jti nếu cần tức thì)
+**MỘT THIẾT BỊ (logout thường)**
 
-MỌI THIẾT BỊ (đổi mật khẩu / nghi bị chiếm):
-   • tokensValidAfter = now  (hoặc tokenVersion += 1)  → mọi access cũ vô hiệu
-   • revoke toàn bộ refresh token của user
-```
+- revoke refresh token của session đó (xóa khỏi store)  → không gia hạn được nữa
+- client xóa access khỏi memory
+- access còn hạn? → tự chết sau ≤ TTL (hoặc denylist jti nếu cần tức thì)
+
+**MỌI THIẾT BỊ (đổi mật khẩu / nghi bị chiếm)**
+
+- tokensValidAfter = now  (hoặc tokenVersion += 1)  → mọi access cũ vô hiệu
+- revoke toàn bộ refresh token của user
 
 > [!IMPORTANT]
 > Logout một-thiết-bị chủ yếu dựa vào **revoke refresh + TTL access ngắn** — thường không cần denylist nếu TTL đủ ngắn. Logout mọi-thiết-bị mới thật sự cần `valid_after`/`version` (hủy tức thì hàng loạt). Đừng dùng denylist `jti` cho "mọi thiết bị" — sẽ phải liệt kê mọi token; dùng mốc/đếm O(1)/user.
@@ -189,22 +148,14 @@ MỌI THIẾT BỊ (đổi mật khẩu / nghi bị chiếm):
 
 ## 8. Thu hồi access vs refresh — gánh nặng đặt ở đâu
 
-```diagram
-REFRESH token:  vốn đã stateful (opaque + store) → revoke = xóa khỏi store, TỨC THÌ
-   → đây là nơi DỄ revoke nhất → đặt phần lớn việc thu hồi ở đây
+| Credential | Tác động khi thu hồi |
+| --- | --- |
+| Refresh token | Chặn cấp access token mới khi token endpoint kiểm trạng thái phiên |
+| Access token | Chỉ ngừng trước `exp` nếu verifier biết về việc thu hồi |
 
-ACCESS token:  stateless, sống ngắn → revoke tức thì TỐN (denylist / lookup mỗi req)
-   → thường KHÔNG revoke trực tiếp; để TTL ngắn lo
-   → chỉ thêm denylist/valid_after khi nghiệp vụ đòi hủy access tức thì
-```
-
-```diagram
-Chiến lược kết hợp khuyến nghị (đa số hệ thống):
-   1. access TTL ngắn (5–15')      → revoke "tự nhiên" cho phần lớn case
-   2. refresh opaque + store       → revoke tức thì khi logout/lộ
-   3. tokensValidAfter / version   → nút "đăng xuất mọi nơi" tức thì
-   4. denylist jti (tùy chọn)      → chỉ khi cần hủy 1 access cụ thể NGAY
-```
+- Dùng access TTL phù hợp với mức rủi ro.
+- Thu hồi phiên refresh khi logout.
+- Chỉ thêm lookup thu hồi sớm cho phạm vi cần thiết; chọn chiến lược theo sự cố token riêng lẻ hay sự cố toàn tài khoản.
 
 > [!TIP]
 > Nguyên tắc đặt gánh nặng: **revoke ở tầng refresh (rẻ, stateful sẵn) + TTL access ngắn**, chỉ "leo thang" lên denylist/valid_after khi có yêu cầu hủy access *tức thì*. Đừng mặc định bắt mọi verify access phải tra Redis — đó là đánh mất lợi thế stateless cho một nhu cầu hiếm.
@@ -265,7 +216,7 @@ async function logoutEverywhere(userId) {
 |--------------|---------|----------|
 | Tin "JWT logout = xóa ở client" | Token vẫn hợp lệ tới exp; refresh vẫn gia hạn được | Revoke refresh + TTL ngắn (+ valid_after nếu cần) |
 | Access TTL dài + không revoke | Không cách nào hủy sớm | TTL ngắn hoặc thêm cơ chế revoke |
-| Denylist không set TTL entry | Danh sách phình vô hạn | Entry TTL = exp − now (tự dọn) |
+| Denylist không set TTL entry | Danh sách phình vô hạn | Entry TTL = exp + leeway − now (tự dọn) |
 | Dùng denylist jti cho "logout mọi nơi" | Phải liệt kê mọi token | valid_after / version (O(1)/user) |
 | Tra DB mỗi verify cho mọi token | Mất stateless, thành điểm nghẽn | Cache valid_after/version; denylist chỉ khi cần |
 | Quên revoke refresh khi logout | User "đăng xuất" vẫn gia hạn được | Revoke refresh là bước bắt buộc của logout |
@@ -275,24 +226,10 @@ async function logoutEverywhere(userId) {
 
 ## 11. Tóm tắt — Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  JWT stateless = KHÔNG có nút "hủy ngay" sẵn → phải thêm state │
-│                                                                │
-│  4 CHIẾN LƯỢC (stateless → stateful):                          │
-│   1. TTL ngắn        : độ trễ = TTL, 0 state, rẻ nhất          │
-│   2. denylist jti    : hủy 1 token, entry TTL = exp−now        │
-│   3. valid_after iat : hủy MỌI token user, O(1)/user           │
-│   4. token version   : như (3) nhưng dùng số đếm (khỏi đồng hồ)│
-│                                                                │
-│  LOGOUT:                                                       │
-│   1 thiết bị  → revoke refresh + TTL access lo phần còn lại    │
-│   mọi thiết bị→ valid_after/version + revoke mọi refresh       │
-│                                                                │
-│  ĐẶT GÁNH NẶNG ở REFRESH (stateful sẵn, revoke rẻ) + TTL ngắn; │
-│  chỉ leo thang lên denylist khi cần hủy access TỨC THÌ.        │
-╰────────────────────────────────────────────────────────────────╯
-```
+- **TTL:** chờ hết cửa sổ, không có thu hồi tức thì.
+- **Denylist `jti`:** chặn một token.
+- **Version hoặc valid-after:** chặn token cũ theo user.
+- **Refresh:** quản lý trạng thái phiên riêng, không giả định access hết hiệu lực cùng lúc.
 
 **3 nguyên tắc xương sống:**
 

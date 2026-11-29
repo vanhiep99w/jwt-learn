@@ -31,14 +31,11 @@ Hệ JWT là **stateless** — server không giữ phiên, nên khi có sự c�
 
 Nhưng có một căng thẳng cốt lõi: **bạn cần log đủ để điều tra, nhưng token chính là bí mật — log token = tạo ra chỗ rò rỉ mới.**
 
-```diagram
-   CẦN nhìn thấy:                        KHÔNG được để lộ:
-   • token bị từ chối vì sao (reason)    • chuỗi token (access/refresh)
-   • token nào, của ai (jti/sub)         • chữ ký, secret, private key
-   • khi nào, từ đâu (ts/ip/ua)          • PII trong payload (email, sđt, tên)
-        │                                         │
-        └────────► LOG ĐỊNH DANH, KHÔNG LOG BÍ MẬT ◄────┘
-```
+| Nên quan sát | Không đưa vào telemetry |
+| --- | --- |
+| Request thực hiện thao tác gì, bị từ chối ở đâu | Chuỗi access token/refresh token và cookie phiên |
+| Nhóm lý do lỗi; trace ID để liên kết chặng | Secret/private key, chữ ký, PII không cần thiết |
+| Audit khi login, cấp token, thu hồi hoặc xoay khóa | Định danh cá nhân nếu không có mục đích và kiểm soát phù hợp |
 
 > [!IMPORTANT]
 > Nguyên tắc nền tảng: **log định danh, không log bí mật**. Ghi `jti`, `sub`, `kid`, `iss`, `aud`, `exp`, và lý do thất bại — đủ để truy vết. KHÔNG bao giờ ghi chuỗi token, chữ ký, secret, hay PII. Một token còn hạn lọt vào log tập trung (mà cả công ty đọc được) là một sự cố bảo mật ngang với rò mật khẩu.
@@ -104,10 +101,10 @@ export const logger = pino({
 });
 ```
 
-```diagram
-  Trước redact:  { req: { headers: { authorization: "Bearer eyJhbGci..." } } }
-  Sau redact:    { req: { headers: { authorization: "[Redacted]" } } }
-```
+| Thời điểm | Giá trị `authorization` trong log minh họa |
+| --- | --- |
+| Trước redaction (không được dùng) | `Bearer eyJhbGci...` |
+| Sau redaction | `[Redacted]` |
 
 > [!WARNING]
 > Redaction phải ở **tầng hạ tầng logger**, không phải mỗi lập trình viên tự nhớ che. Cấu hình một danh sách field nhạy cảm (`authorization`, `cookie`, `set-cookie`, `token`, `password`, `secret`) một lần, áp cho toàn hệ. Bổ sung một lint rule chặn `console.log(token)` / nối token vào chuỗi để bắt rò rỉ ngay trong PR.
@@ -184,19 +181,14 @@ Truy vấn mẫu khi điều tra (LogQL / Lucene):
 
 ### 5.1 Bộ metric tối thiểu
 
-```diagram
-# Counter
-jwt_issued_total{kid, aud}              — số token cấp ra
-jwt_issue_errors_total{reason}          — lỗi khi cấp (db down, key load fail...)
-jwt_verify_total{result}                — tổng lần verify (result=ok|fail)
-jwt_verify_failures_total{reason}       — fail theo lý do (expired/bad_sig/wrong_aud/alg)
-jwt_refresh_total{result}               — số lần refresh
-refresh_reuse_detected_total            — ⚠ phát hiện reuse (nghi token bị trộm)
-jwks_refetch_total{kid}                 — verifier tải lại JWKS (kid lạ → có thể DoS)
-
-# Histogram
-jwt_verify_duration_seconds             — độ trễ verify (phát hiện JWKS chậm)
-```
+| Loại | Metric minh họa | Dùng để |
+| --- | --- | --- |
+| Counter | `jwt_issued_total{kid,aud}` | Đếm token theo danh mục đã kiểm soát cardinality |
+| Counter | `jwt_issue_errors_total{reason}` | Đếm lỗi cấp token |
+| Counter | `jwt_verify_total{result}` và `jwt_verify_failures_total{reason}` | Đo lượt xác minh và nhóm lỗi |
+| Counter | `jwt_refresh_total{result}` và `refresh_reuse_detected_total` | Theo dõi làm mới và phát hiện reuse |
+| Counter | `jwks_refetch_total{result}` | Đếm refresh JWKS; không lấy `kid` bất kỳ từ request làm nhãn |
+| Histogram | `jwt_verify_duration_seconds` | Đo phân bố thời gian xác minh; theo dõi thêm lần tải JWKS nếu cần tách I/O |
 
 ### 5.2 Instrument bằng code
 
@@ -320,15 +312,14 @@ async function verifyWithSpan(token, opts) {
 
 Audit log khác application log: nó là **bằng chứng** cho các thao tác nhạy cảm, cần bất biến và lưu lâu hơn.
 
-```diagram
-SỰ KIỆN CẦN AUDIT (ai - làm gì - khi nào - bằng token nào):
-□ login / login_failed         — phát hiện brute-force, truy vết truy cập
-□ token_issued                 — token nào (jti) cấp cho ai (sub), quyền gì (scope)
-□ privilege_change             — đổi role/scope
-□ sensitive_action             — chuyển tiền, xóa dữ liệu, export...
-□ revoke / logout_all          — thu hồi token, đổi mật khẩu
-□ key_rotation                 — xoay khóa ký (kid cũ → mới)
-```
+**SỰ KIỆN CẦN AUDIT (ai - làm gì - khi nào - bằng token nào)**
+
+- [ ] login / login_failed         — phát hiện brute-force, truy vết truy cập
+- [ ] token_issued                 — token nào (jti) cấp cho ai (sub), quyền gì (scope)
+- [ ] privilege_change             — đổi role/scope
+- [ ] sensitive_action             — chuyển tiền, xóa dữ liệu, export...
+- [ ] revoke / logout_all          — thu hồi token, đổi mật khẩu
+- [ ] key_rotation                 — xoay khóa ký (kid cũ → mới)
 
 | Thuộc tính | Application log | Audit log |
 |-----------|------------------|-----------|
@@ -338,13 +329,13 @@ SỰ KIỆN CẦN AUDIT (ai - làm gì - khi nào - bằng token nào):
 | Nội dung | `reason`, latency... | ai (`sub`), gì (`action`), khi (`ts`), token (`jti`) |
 | Quyền ghi/xóa | Ứng dụng | Tách riêng — ứng dụng KHÔNG được xóa |
 
-```diagram
-   App service ──(append-only)──▶ Audit sink (WORM / log tập trung)
-        │                                  │
-        │ chỉ có quyền GHI THÊM             │ ứng dụng KHÔNG có quyền xóa/sửa
-        ▼                                  ▼
-   nếu service bị chiếm                điều tra viên đọc được toàn bộ lịch sử
-   → vẫn không xóa được audit cũ
+```d2 title="Ứng dụng ghi audit nhưng không được sửa audit đã lưu"
+direction: right
+app: Application service
+audit: Audit sink append-only
+reader: Nhóm điều tra được cấp quyền
+app -> audit: Ghi thêm sự kiện đã lọc
+reader -> audit: Đọc theo vai trò
 ```
 
 <Callout type="info">
@@ -390,13 +381,11 @@ Audit `sensitive_action` của `sub=u9`: có một `export_data` lúc 02:13 từ
 
 ## 10. Lưu trữ, sampling & tuân thủ
 
-```diagram
-□ Sampling hợp lý: log thành công có thể sample (vd 1%); log THẤT BẠI + AUDIT không sample
-□ Thời gian lưu: application log ngắn (ngày-tuần); audit log theo quy định (vd 1 năm)
-□ Quyền truy cập: log auth chứa sub/ip = dữ liệu nhạy cảm → giới hạn ai đọc được
-□ PII: nếu vùng pháp lý coi IP/UA là PII (GDPR) → cân nhắc hash/ẩn danh khi lưu dài
-□ Đồng bộ NTP mọi node → timestamp log/audit đáng tin để điều tra
-```
+- [ ] Sampling hợp lý: log thành công có thể sample (vd 1%); log THẤT BẠI + AUDIT không sample
+- [ ] Thời gian lưu: application log ngắn (ngày-tuần); audit log theo quy định (vd 1 năm)
+- [ ] Quyền truy cập: log auth chứa sub/ip = dữ liệu nhạy cảm → giới hạn ai đọc được
+- [ ] PII: nếu vùng pháp lý coi IP/UA là PII (GDPR) → cân nhắc hash/ẩn danh khi lưu dài
+- [ ] Đồng bộ NTP mọi node → timestamp log/audit đáng tin để điều tra
 
 | Khung tuân thủ | Liên quan tới observability JWT |
 |----------------|----------------------------------|
@@ -412,35 +401,38 @@ Cân bằng giữa "lưu đủ để điều tra" và "không giữ PII quá m�
 
 ## 11. Checklist observability & audit
 
-```diagram
-LOG AN TOÀN:
-□ KHÔNG log chuỗi token / chữ ký / secret / PII
-□ Redact "authorization"/"cookie"/"set-cookie"/"token" TỰ ĐỘNG ở tầng logger
-□ Chỉ log định danh: jti, sub, kid, iss, aud, exp, reason, ip, ua
-□ Structured JSON log; event ∈ tập cố định; có trace_id
-□ Lint chặn console.log(token) / nối token vào chuỗi
+**LOG AN TOÀN**
 
-METRICS:
-□ jwt_issued_total, jwt_verify_failures_total{reason}
-□ refresh_reuse_detected_total  ← quan trọng nhất
-□ jwks_refetch_total, jwt_verify_duration_seconds
+- [ ] KHÔNG log chuỗi token / chữ ký / secret / PII
+- [ ] Redact "authorization"/"cookie"/"set-cookie"/"token" TỰ ĐỘNG ở tầng logger
+- [ ] Chỉ log định danh: jti, sub, kid, iss, aud, exp, reason, ip, ua
+- [ ] Structured JSON log; event ∈ tập cố định; có trace_id
+- [ ] Lint chặn console.log(token) / nối token vào chuỗi
 
-CẢNH BÁO (PromQL):
-□ reuse detection > 0 → critical (nghi trộm token)
-□ verify_failures tăng đột biến so baseline (offset) → warning
-□ reason=alg xuất hiện → nghi algorithm confusion
-□ JWKS refetch storm theo kid lạ → nghi DoS
+**METRICS**
 
-AUDIT:
-□ Ghi login/issue/privilege_change/sensitive_action/revoke/key_rotation
-□ Append-only, tách quyền xóa (WORM), lưu đủ lâu theo quy định
-□ Nối được "token jti → các action đã làm"
+- [ ] jwt_issued_total, jwt_verify_failures_total\{reason\}
+- [ ] refresh_reuse_detected_total  ← quan trọng nhất
+- [ ] jwks_refetch_total, jwt_verify_duration_seconds
 
-TRACING & TUÂN THỦ:
-□ trace_id xuyên service; gắn sub/jti (KHÔNG token) vào span + reason khi fail
-□ NTP đồng bộ; giới hạn quyền đọc log auth
-□ Chính sách lưu/ẩn danh IP-UA theo GDPR; audit theo SOC2/PCI nếu áp dụng
-```
+**CẢNH BÁO (PromQL)**
+
+- [ ] reuse detection \> 0 → critical (nghi trộm token)
+- [ ] verify_failures tăng đột biến so baseline (offset) → warning
+- [ ] reason=alg xuất hiện → nghi algorithm confusion
+- [ ] JWKS refetch storm theo kid lạ → nghi DoS
+
+**AUDIT**
+
+- [ ] Ghi login/issue/privilege_change/sensitive_action/revoke/key_rotation
+- [ ] Append-only, tách quyền xóa (WORM), lưu đủ lâu theo quy định
+- [ ] Nối được "token jti → các action đã làm"
+
+**TRACING & TUÂN THỦ**
+
+- [ ] trace_id xuyên service; gắn sub/jti (KHÔNG token) vào span + reason khi fail
+- [ ] NTP đồng bộ; giới hạn quyền đọc log auth
+- [ ] Chính sách lưu/ẩn danh IP-UA theo GDPR; audit theo SOC2/PCI nếu áp dụng
 
 <Callout type="success" title="Hai tín hiệu vàng">
 Nếu chỉ kịp dựng hai thứ: <b>refresh_reuse_detected_total</b> (token bị trộm) và <b>verify_failures{reason}</b> (tấn công đang diễn ra). Hai metric này, cộng audit log gắn <code>jti</code>, đủ để phát hiện và điều tra phần lớn sự cố JWT — miễn là bạn <i>không bao giờ</i> log chính token.

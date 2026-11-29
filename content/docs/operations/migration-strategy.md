@@ -28,14 +28,7 @@ description: "Chiến lược migrate hệ JWT đang chạy mà không downtime:
 
 Áp chuẩn JWT vào dự án mới thì dễ. Khó là **vá một hệ đang chạy** — có người dùng thật, không được downtime, không được "đá toàn bộ user ra ngoài" (401 hàng loạt) khi đổi. Doc này gom các kịch bản migration thường gặp, một nguyên tắc chung áp cho tất cả, và phần thực thi cụ thể (code, dòng thời gian, metric, rollback).
 
-```diagram
-   SAI: đổi hết một lúc                  ĐÚNG: cửa sổ chuyển tiếp
-   ┌─────────────┐                       ┌──────────────────────────────┐
-   │ deploy mới  │                       │ chấp nhận CŨ + MỚI            │
-   │ → cũ chết   │ → 401 hàng loạt       │ → user chuyển dần             │
-   │ ngay lập tức│   mất phiên           │ → khi mới phổ biến: gỡ CŨ     │
-   └─────────────┘                       └──────────────────────────────┘
-```
+Đổi phía cấp trước khi verifier hiểu format mới có thể gây 401 hàng loạt. Mở khả năng tiếp nhận trước, chuyển traffic có quan sát, rồi gỡ đường cũ theo lịch.
 
 > [!IMPORTANT]
 > Mọi migration JWT đụng token đang sống đều theo **một** nguyên tắc: *chấp nhận cả CŨ lẫn MỚI trong một cửa sổ chuyển tiếp, rồi gỡ CŨ khi MỚI đã phổ biến*. Áp cho khóa (overlap `kid`), thuật toán (allowlist tạm chứa cả hai), nơi lưu (hỗ trợ cả hai), TTL (siết dần), claim (thêm rồi mới bắt buộc). Đột ngột "đổi hết" = mất phiên hàng loạt.
@@ -74,11 +67,10 @@ Thứ tự bắt buộc: <b>verifier mở rộng TRƯỚC, issuer chuyển SAU</
 
 Chuyển từ session cookie (stateful, server giữ phiên) sang JWT (stateless) là migration lớn nhất về kiến trúc.
 
-```diagram
-SO SÁNH NHANH:
-   Session:  cookie → session_id → server tra store → biết user
-   JWT:      token tự mang claim → verify chữ ký → biết user (không tra store)
-```
+| Mô hình | Xác minh mỗi request |
+| --- | --- |
+| Session | Cookie chứa session ID; backend tra store |
+| JWT | Backend verify token và claims; thêm kiểm trạng thái nếu cần thu hồi sớm |
 
 | Khía cạnh | Session | JWT | Cần xử lý khi migrate |
 |-----------|---------|-----|------------------------|
@@ -154,16 +146,7 @@ Lưu ý quyết định thiết kế quan trọng: nếu có <code>Bearer</code>
 
 Để hỗ trợ "đăng xuất mọi thiết bị" và thu hồi hàng loạt sau khi đã chuyển sang JWT, thêm cột `token_version` vào bảng user:
 
-```diagram
-users
-┌──────────┬───────────────┬──────────────────┐
-│ id       │ ...           │ token_version    │  ← thêm cột, default 0
-└──────────┴───────────────┴──────────────────┘
-
-• Cấp token:  payload.ver = user.token_version
-• Verify:     reject nếu payload.ver < user.token_version (token cũ)
-• Logout-all: UPDATE users SET token_version = token_version + 1 → mọi token cũ vô hiệu
-```
+Ví dụ thêm trường `token_version` vào bảng `users`, backfill về `0` trước khi bắt buộc giá trị. Cấp claim version và đối chiếu nó với giá trị của user đã xác thực theo kế hoạch rollout.
 
 > [!NOTE]
 > Đừng cố "migrate" session đang sống thành JWT bằng cách phát hành token cho mọi session hiện có cùng lúc — vừa rủi ro vừa không cần thiết. Để session cũ **hết hạn tự nhiên** trong khi phiên mới dùng JWT. So sánh sâu hơn: [Session vs Token](/fundamentals/session-vs-token/); cơ chế thu hồi: [Revocation & Logout](/lifecycle/revocation-and-logout/).
@@ -174,19 +157,10 @@ users
 
 Lý do phổ biến: từ monolith (HS256, secret chung) chuyển sang nhiều service verify (RS256, verifier chỉ cần public key). Đây là **algorithm migration**, không phải chỉ đổi config.
 
-```diagram
-GIAI ĐOẠN 1 — verifier chấp nhận CẢ HAI:
-   algorithms: ['RS256', 'HS256']   ← tạm thời nới allowlist
-   (vẫn giữ secret HS256 để verify token cũ, đồng thời có public key RS256)
-
-GIAI ĐOẠN 2 — issuer chuyển sang ký RS256:
-   token mới ký bằng private key RS256, gắn kid mới
-   token HS256 cũ vẫn còn hạn → verifier vẫn nhận nhờ allowlist hai thuật toán
-
-GIAI ĐOẠN 3 — khi token HS256 cũ đã hết hạn hết:
-   algorithms: ['RS256']            ← siết lại allowlist
-   xóa secret HS256
-```
+1. Chuẩn bị một profile rõ ràng cho token RSA mới; giữ profile HMAC cũ chỉ trong phạm vi đã cho phép. Hai profile có khóa và policy tách biệt.
+2. Triển khai verifier trước, đo việc chấp nhận token dự kiến của cả hai profile.
+3. Chuyển issuer sang RSA và chờ token HMAC hợp lệ hết cửa sổ chấp nhận.
+4. Gỡ đường HMAC và quyền đọc shared secret. Kiểm token cũ bị từ chối và đường mới vẫn hoạt động.
 
 <Callout type="error" title="Bẫy algorithm confusion khi nới allowlist">
 Trong cửa sổ chấp nhận cả <code>RS256</code> lẫn <code>HS256</code>, hệ thống <b>tạm thời dễ bị algorithm confusion</b>: kẻ tấn công lấy public key RS256 (vốn công khai) dùng làm "secret" để ký token <code>HS256</code> giả. Giảm thiểu bằng cách rút ngắn tối đa cửa sổ này và, nếu thư viện hỗ trợ, ràng buộc <code>alg</code> theo <code>kid</code> (kid RS chỉ verify RS, kid HS chỉ verify HS). Chi tiết: <a href="/security/algorithm-confusion/">Algorithm Confusion</a>.
@@ -214,13 +188,10 @@ api."Verify k1 và k2 khi token cũ còn hiệu lực"
 issuer -> jwks: "Gỡ k1 sau expiry và leeway của token cuối cùng"
 ```
 
-```diagram
-□ B1: Thêm khóa MỚI (kid mới) vào JWKS, GIỮ khóa cũ → verifier chấp nhận cả hai
-□ B2: Issuer chuyển sang ký bằng khóa mới (kid mới)
-□ B3: Chờ mọi token ký bằng khóa cũ hết hạn (qua TTL access)
-□ B4: Gỡ khóa cũ khỏi JWKS
-   (khẩn cấp/lộ khóa: rút ngắn B3, có thể buộc re-login)
-```
+- [ ] B1: Thêm khóa MỚI (kid mới) vào JWKS, GIỮ khóa cũ → verifier chấp nhận cả hai
+- [ ] B2: Issuer chuyển sang ký bằng khóa mới (kid mới)
+- [ ] B3: Chờ mọi token ký bằng khóa cũ hết hạn (qua TTL access)
+- [ ] B4: Gỡ khóa cũ khỏi JWKS (khẩn cấp/lộ khóa: rút ngắn B3, có thể buộc re-login)
 
 > [!NOTE]
 > Điều kiện để overlap window hoạt động: verifier phải **chọn khóa theo `kid`** trong header (không hardcode một khóa). Nếu verifier chưa hỗ trợ JWKS/`kid`, đó là việc cần làm **trước** khi xoay khóa. Chi tiết: [JWK và JWKS](/cryptography/jwk-and-jwks/), [Key Rotation](/cryptography/key-rotation/).
@@ -231,19 +202,20 @@ issuer -> jwks: "Gỡ k1 sau expiry và leeway của token cuối cùng"
 
 Một sai lầm phổ biến cần sửa: refresh token đang ở `localStorage` (XSS đọc được) → chuyển sang cookie `HttpOnly`. Migration này đụng **client**, cần phối hợp frontend.
 
-```diagram
-GIAI ĐOẠN 1 — backend hỗ trợ CẢ HAI cách:
-   • chấp nhận refresh từ body/header (cách cũ) VÀ từ cookie HttpOnly (cách mới)
-   • endpoint /refresh đọc được token ở cả hai nơi
+**GIAI ĐOẠN 1 — backend hỗ trợ CẢ HAI cách**
 
-GIAI ĐOẠN 2 — client mới dùng cookie:
-   • FE phát hành bản mới: lưu access ở memory, refresh ở cookie HttpOnly
-   • client cũ (chưa cập nhật) vẫn chạy đường localStorage
+- chấp nhận refresh từ body/header (cách cũ) VÀ từ cookie HttpOnly (cách mới)
+- endpoint /refresh đọc được token ở cả hai nơi
 
-GIAI ĐOẠN 3 — khi client mới phổ biến:
-   • gỡ đường đọc refresh từ body/header
-   • xóa token còn sót trong localStorage (FE chủ động clear khi nâng cấp)
-```
+**GIAI ĐOẠN 2 — client mới dùng cookie**
+
+- FE phát hành bản mới: lưu access ở memory, refresh ở cookie HttpOnly
+- client cũ (chưa cập nhật) vẫn chạy đường localStorage
+
+**GIAI ĐOẠN 3 — khi client mới phổ biến**
+
+- gỡ đường đọc refresh từ body/header
+- xóa token còn sót trong localStorage (FE chủ động clear khi nâng cấp)
 
 <Callout type="warn">
 Với app mobile/SPA cài sẵn, "client cũ" có thể tồn tại lâu (người dùng chưa cập nhật app). Theo dõi tỷ lệ phiên bản client và đặt mốc <b>min supported version</b> trước khi gỡ đường cũ, kẻo cắt mất nhóm user chưa nâng cấp. Lưu token đúng chuẩn: <a href="/security/secure-storage/">Secure Storage</a>.
@@ -255,20 +227,15 @@ Với app mobile/SPA cài sẵn, "client cũ" có thể tồn tại lâu (ngư�
 
 ### Rút TTL access (vd 24h → 15')
 
-```diagram
-□ Siết DẦN qua vài đợt deploy: 24h → 4h → 1h → 15'
-□ Sau mỗi đợt, theo dõi verify_failures{reason=expired} và lỗi 401 ở client
-□ Đảm bảo silent refresh hoạt động TRƯỚC khi siết (nếu không → user bị đăng xuất liên tục)
-```
+- [ ] Siết DẦN qua vài đợt deploy: 24h → 4h → 1h → 15'
+- [ ] Sau mỗi đợt, theo dõi verify_failures\{reason=expired\} và lỗi 401 ở client
+- [ ] Đảm bảo silent refresh hoạt động TRƯỚC khi siết (nếu không → user bị đăng xuất liên tục)
 
 ### Đổi/thêm claim (vd thêm `aud`, đổi tên `scope`)
 
-```diagram
-□ Verifier: chấp nhận token CÓ và CHƯA CÓ claim mới trong cửa sổ chuyển tiếp
-   (vd: nếu có aud thì kiểm, chưa có thì tạm bỏ qua — rồi siết thành bắt buộc sau)
-□ Issuer: bắt đầu thêm claim mới vào token
-□ Khi token cũ (thiếu claim) hết hạn hết → verifier siết thành BẮT BUỘC claim mới
-```
+- [ ] Verifier: chấp nhận token CÓ và CHƯA CÓ claim mới trong cửa sổ chuyển tiếp (vd: nếu có aud thì kiểm, chưa có thì tạm bỏ qua — rồi siết thành bắt buộc sau)
+- [ ] Issuer: bắt đầu thêm claim mới vào token
+- [ ] Khi token cũ (thiếu claim) hết hạn hết → verifier siết thành BẮT BUỘC claim mới
 
 > [!WARNING]
 > Đừng biến một claim thành **bắt buộc** ngay khi vừa thêm vào issuer — token đang sống chưa có claim đó sẽ bị từ chối hàng loạt. Luôn: *issuer thêm claim → chờ token cũ hết hạn → verifier mới bắt buộc*. Đây vẫn là nguyên tắc cửa sổ chuyển tiếp áp cho claim.
@@ -304,30 +271,27 @@ const requiredClaims = REQUIRE_AUD ? ['exp', 'sub', 'aud'] : ['exp', 'sub'];
 
 Mọi migration cần một runbook và đường lui:
 
-```diagram
-TRƯỚC KHI BẮT ĐẦU:
-□ Xác định "token cũ" sống tối đa bao lâu (= TTL) → biết cửa sổ chờ tối thiểu
-□ Dashboard: verify_failures{reason}, auth_path_total{via}, lỗi 401 client
-□ Feature flag bật/tắt từng giai đoạn → rollback nhanh không deploy lại
+**TRƯỚC KHI BẮT ĐẦU**
 
-TRONG KHI CHẠY:
-□ Tiến từng giai đoạn, dừng giữa các bước để quan sát metric ≥ 1 chu kỳ TTL
-□ Mỗi đợt siết: theo dõi verify_failures — tăng đột biến = dừng + điều tra
+- [ ] Xác định "token cũ" sống tối đa bao lâu (= TTL) → biết cửa sổ chờ tối thiểu
+- [ ] Dashboard: verify_failures\{reason\}, auth_path_total\{via\}, lỗi 401 client
+- [ ] Feature flag bật/tắt từng giai đoạn → rollback nhanh không deploy lại
 
-ROLLBACK:
-□ Giai đoạn "mở rộng" (chấp nhận cả hai) là AN TOÀN — luôn lui về đây được
-□ Chỉ "thu hẹp" (gỡ đường cũ) khi metric chứng minh đường cũ gần như không còn dùng
-□ Nếu siết gây 401 tăng → nới allowlist/claim lại ngay (flag), không chờ deploy
-```
+**TRONG KHI CHẠY**
 
-```diagram
-┌──────────────────────────────────────────────────────────────────────┐
-│  RỦI RO HAI ĐẦU:                                                       │
-│    • siết QUÁ NHANH → user bị 401 hàng loạt, mất phiên                  │
-│    • siết QUÁ CHẬM  → lỗ hổng/đường cũ tồn tại lâu (vd cửa sổ confusion)│
-│  → để metric verify_failures quyết định nhịp, không "cảm tính"          │
-└──────────────────────────────────────────────────────────────────────┘
-```
+- [ ] Tiến từng giai đoạn, dừng giữa các bước để quan sát metric ≥ 1 chu kỳ TTL
+- [ ] Mỗi đợt siết: theo dõi verify_failures — tăng đột biến = dừng + điều tra
+
+**ROLLBACK**
+
+- [ ] Giai đoạn "mở rộng" (chấp nhận cả hai) là AN TOÀN — luôn lui về đây được
+- [ ] Chỉ "thu hẹp" (gỡ đường cũ) khi metric chứng minh đường cũ gần như không còn dùng
+- [ ] Nếu siết gây 401 tăng → nới allowlist/claim lại ngay (flag), không chờ deploy
+
+| Siết quá sớm | Giữ cũ quá lâu |
+| --- | --- |
+| Verifier mới làm gãy token cũ còn hiệu lực | Giữ lâu quyền đọc secret và logic chuyển tiếp |
+| Kiểm bằng rollout nhỏ và khả năng rollback | Có deadline, theo dõi legacy traffic và xác nhận gỡ đường cũ |
 
 <Callout type="info">
 Ngoại lệ duy nhất cho "đi từ từ": <b>đang bị tấn công chủ động</b> (khóa lộ, token bị trộm hàng loạt). Khi đó xoay khóa khẩn + <code>tokensValidAfter=now</code> + buộc re-login là chấp nhận được dù gây gián đoạn — đánh đổi UX lấy an toàn. Xem <a href="/case-studies/incident-response-leaked-token/">Incident Response</a>.
@@ -339,21 +303,11 @@ Ngoại lệ duy nhất cho "đi từ từ": <b>đang bị tấn công chủ đ�
 
 Tình huống: monolith dùng **HS256 + secret chung**, tách thành 3 microservice; cần chuyển sang **RS256** để service chỉ cần public key. Access TTL = 15'.
 
-```diagram
-DÒNG THỜI GIAN (access TTL 15' → cửa sổ tính bằng giờ):
-
-T+0h   B1: deploy verifier ở CẢ 3 service với allowlist ['RS256','HS256']
-            (vẫn giữ secret HS256; thêm public key RS256 vào JWKS)
-            → metric: verify_failures phẳng, auth_path via=hs256 ~100%
-T+2h   B2: bật flag issuer ký RS256 (kid=rs-2026-06) cho 10% traffic (canary)
-            → theo dõi verify_failures{reason=bad_signature} KHÔNG tăng
-T+4h   B2: tăng dần 10% → 50% → 100% issuer ký RS256
-            → auth_path: via=rs256 tăng, via=hs256 giảm
-T+4h30 mọi token HS256 cũ (cấp trước T+4h) hết hạn (qua TTL 15' + lề)
-            → verify_failures{reason=expired} cho token HS256 về ~0
-T+5h   B3: tắt flag accept_hs256 → allowlist còn ['RS256']; xóa secret HS256
-            → cửa sổ algorithm-confusion đóng lại
-```
+| Mốc minh họa | Việc thực hiện | Kiểm trước khi đi tiếp |
+| --- | --- | --- |
+| T+0 | Triển khai verifier tách profile cũ và mới | Mỗi service nhận đúng token của cả hai profile |
+| Sau khi verifier sẵn sàng | Chuyển issuer sang ký theo profile mới | Tỷ lệ 401, lỗi key/claims và tỷ lệ token mới |
+| Sau khi hết TTL cũ và leeway | Gỡ support của profile cũ | Không còn traffic hợp lệ phụ thuộc đường cũ |
 
 <Steps>
 <Step>
@@ -385,35 +339,39 @@ Chờ ≥ TTL access sau khi 100% issuer dùng RS256, để token HS256 cuối c
 
 ## 10. Checklist migration
 
-```diagram
-CHUNG (mọi loại migration):
-□ Verifier MỞ RỘNG (chấp nhận cũ+mới) trước, Issuer chuyển sau
-□ Có cửa sổ chuyển tiếp đủ dài (≥ TTL token cũ) trước khi gỡ đường cũ
-□ Dashboard verify_failures + auth_path_total{via}; feature flag từng giai đoạn
-□ Rollback = lui về trạng thái "chấp nhận cả hai" (qua flag, không cần deploy)
+**CHUNG (mọi loại migration)**
 
-SESSION → JWT:
-□ Dual-auth (nhận cả session lẫn JWT); có Bearer sai thì KHÔNG fallback session
-□ Để session cũ hết hạn tự nhiên, không ép convert
-□ Thêm cơ chế revoke (TTL ngắn/denylist/token_version) vì JWT stateless
+- [ ] Verifier MỞ RỘNG (chấp nhận cũ+mới) trước, Issuer chuyển sau
+- [ ] Có cửa sổ chuyển tiếp đủ dài (≥ TTL token cũ) trước khi gỡ đường cũ
+- [ ] Dashboard verify_failures + auth_path_total\{via\}; feature flag từng giai đoạn
+- [ ] Rollback = lui về trạng thái "chấp nhận cả hai" (qua flag, không cần deploy)
 
-HS256 → RS256:
-□ allowlist tạm ['RS256','HS256'] → siết về ['RS256'] khi token cũ hết hạn
-□ Rút ngắn cửa sổ (rủi ro algorithm confusion); ràng alg theo kid nếu được
-□ Canary issuer + flag để rollback tức thì
+**SESSION → JWT**
 
-XOAY KHÓA:
-□ Verifier chọn khóa theo kid (JWKS) TRƯỚC khi xoay
-□ Overlap: thêm kid mới → ký bằng mới → chờ cũ hết hạn → gỡ kid cũ
+- [ ] Dual-auth (nhận cả session lẫn JWT); có Bearer sai thì KHÔNG fallback session
+- [ ] Để session cũ hết hạn tự nhiên, không ép convert
+- [ ] Thêm cơ chế revoke (TTL ngắn/denylist/token_version) vì JWT stateless
 
-NƠI LƯU (localStorage → cookie HttpOnly):
-□ Backend nhận refresh ở cả hai nơi trong cửa sổ chuyển tiếp
-□ Theo dõi phiên bản client; đặt min supported version trước khi gỡ đường cũ
+**HS256 → RS256**
 
-TTL / CLAIM:
-□ Siết TTL dần qua nhiều đợt; đảm bảo silent refresh chạy trước
-□ Claim mới: issuer thêm → chờ token cũ hết hạn → verifier mới bắt buộc
-```
+- [ ] allowlist tạm ['RS256','HS256'] → siết về ['RS256'] khi token cũ hết hạn
+- [ ] Rút ngắn cửa sổ (rủi ro algorithm confusion); ràng alg theo kid nếu được
+- [ ] Canary issuer + flag để rollback tức thì
+
+**XOAY KHÓA**
+
+- [ ] Verifier chọn khóa theo kid (JWKS) TRƯỚC khi xoay
+- [ ] Overlap: thêm kid mới → ký bằng mới → chờ cũ hết hạn → gỡ kid cũ
+
+**NƠI LƯU (localStorage → cookie HttpOnly)**
+
+- [ ] Backend nhận refresh ở cả hai nơi trong cửa sổ chuyển tiếp
+- [ ] Theo dõi phiên bản client; đặt min supported version trước khi gỡ đường cũ
+
+**TTL / CLAIM**
+
+- [ ] Siết TTL dần qua nhiều đợt; đảm bảo silent refresh chạy trước
+- [ ] Claim mới: issuer thêm → chờ token cũ hết hạn → verifier mới bắt buộc
 
 <Callout type="success" title="Một câu để nhớ">
 Migration JWT an toàn = <b>"chấp nhận cũ + mới → chuyển → gỡ cũ"</b>, để <b>token cũ hết hạn tự nhiên</b> thay vì ép đổi, điều khiển bằng <b>feature flag</b> và để <b>metric verify_failures</b> quyết định nhịp siết. Đột ngột "đổi hết một lúc" là cách nhanh nhất để đá toàn bộ user ra ngoài.

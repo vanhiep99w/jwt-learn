@@ -67,13 +67,13 @@ input -> compact: Giữ nguyên hai phần đầu
 
 Điểm mấu chốt nhất của toàn bộ doc nằm ở đây — **Signing Input** (RFC 7515 gọi là *JWS Signing Input*):
 
-```diagram
+```text
 SigningInput = ASCII( base64url(header_json) + "." + base64url(payload_json) )
 ```
 
 Tức là: lấy phần 1 và phần 2 **đã encode**, nối bằng dấu `.`, rồi coi **toàn bộ chuỗi đó như một mảng byte ASCII**. Chính mảng byte này được đưa vào hàm ký.
 
-```diagram
+```text
 header_json  = {"alg":"HS256","typ":"JWT"}
 payload_json = {"sub":"123","role":"user"}
 
@@ -81,7 +81,6 @@ b64(header)  = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
 b64(payload) = eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9
 
 SigningInput = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9"
-                └──────────────── đây là cái được ký ────────────────┘
 
 signature    = base64url( SIGN( key, SigningInput ) )
 
@@ -105,7 +104,7 @@ JWT đi trong URL, HTTP header (`Authorization: Bearer ...`), cookie. Base64 th�
 
 base64url (RFC 4648 §5) chính là base64 với 3 thay đổi đó. Cơ chế encode bên dưới giống hệt: gom **3 byte (24 bit)** thành **4 nhóm 6 bit**, mỗi nhóm map sang 1 ký tự trong bảng 64 ký tự.
 
-```diagram
+```text
 3 byte đầu vào:   0x7B 0x22 0x73   ( "{ \" s" )
 binary:           01111011 00100010 01110011
 gom 6-bit:        011110 110010 001000 110011
@@ -115,11 +114,11 @@ ký tự:            e      y      I      z     →  "eyIz"
 
 Khi số byte không chia hết cho 3, base64 thường thêm `=` cho đủ bội số 4. base64url **bỏ** padding:
 
-```diagram
-1 byte  → 2 ký tự  (base64 thường: "xx==", base64url: "xx")
-2 byte  → 3 ký tự  (base64 thường: "xxx=", base64url: "xxx")
-3 byte  → 4 ký tự  (không cần padding)
-```
+| Bytes ở nhóm cuối | Ký tự dữ liệu | Padding Base64 thông thường | JWS Base64URL |
+| --- | --- | --- | --- |
+| 1 | 2 | `==` | Bỏ padding |
+| 2 | 3 | `=` | Bỏ padding |
+| 3 | 4 | Không cần | Không cần |
 
 > [!TIP]
 > Khi tự decode bằng tay (vd. `Buffer.from(part, 'base64url')`), Node.js xử lý cả việc thiếu padding lẫn `-`/`_`. Nếu dùng thư viện chỉ hỗ trợ base64 chuẩn, bạn phải tự thay `-`→`+`, `_`→`/` và thêm lại `=` cho đủ bội số 4, nếu không sẽ lỗi "invalid base64".
@@ -134,7 +133,7 @@ Khi số byte không chia hết cho 3, base64 thường thêm `=` cho đủ bộ
 
 Một hiểu lầm phổ biến: `HS256 = SHA256(secret + signingInput)`. **Sai**, và cái sai này từng gây ra *length-extension attack*. HMAC có công thức riêng (RFC 2104):
 
-```diagram
+```text
 HMAC(K, m) = H( (K' ⊕ opad)  ||  H( (K' ⊕ ipad) || m ) )
 
 trong đó:
@@ -150,31 +149,17 @@ Tức là **hai lần băm lồng nhau**, mỗi lần trộn key theo một padd
 
 ### 4.2. Các bước cụ thể
 
-```diagram
-╭──────────────────────────────────────────────────────────────╮
-│ 1. Chuẩn hóa key K → K' (đúng 64 byte):                      │
-│      • Nếu len(K) > 64  → K' = SHA256(K)  rồi pad 0 cho đủ 64│
-│      • Nếu len(K) ≤ 64  → pad thêm byte 0x00 cho đủ 64       │
-│                                                              │
-│ 2. Tính inner = SHA256( (K' ⊕ ipad) || SigningInput )        │
-│      → ra 32 byte                                            │
-│                                                              │
-│ 3. Tính outer = SHA256( (K' ⊕ opad) || inner )               │
-│      → ra 32 byte (256 bit) ← đây là chữ ký thô              │
-│                                                              │
-│ 4. signature = base64url(outer)  → ~43 ký tự                 │
-╰──────────────────────────────────────────────────────────────╯
-```
+1. Chuẩn hóa key `K` về block size của SHA-256: nếu quá 64 byte thì hash trước; pad zero cho đủ 64 byte.
+2. Hash `K′ XOR ipad` ghép với signing input.
+3. Hash `K′ XOR opad` ghép với kết quả hash trong; Base64URL tag 32 byte để đưa vào JWS.
+
+Dùng thư viện thực hiện các bước này; không tự viết primitive cho production.
 
 ### 4.3. Hệ quả an toàn của tính đối xứng
 
 Vì **ký và verify dùng chung secret**, bất kỳ ai verify được token cũng **tự tạo được** token:
 
-```diagram
-Service A (issuer)  ── secret S ──▶  ký token
-Service B (verifier) ── secret S ──▶  verify token
-                                      ⚠️ B cũng có thể GIẢ token của A
-```
+Cả issuer và verifier HMAC đều giữ secret. Nếu chỉ issuer được phép ký, dùng chữ ký bất đối xứng để verifier không cần giữ private key.
 
 | Khi nào HS256 hợp lý | Khi nào KHÔNG nên |
 |----------------------|-------------------|
@@ -191,38 +176,31 @@ Service B (verifier) ── secret S ──▶  verify token
 
 `RS256` = **RSASSA-PKCS1-v1_5** trên hash **SHA-256**. Đây là thuật toán **bất đối xứng**: **private key ký**, **public key verify**. Đây là điểm khác biệt cốt lõi với HS256.
 
-```diagram
-                  ┌──────────────┐
-   private key ──▶│   SIGN()     │──▶ signature   (chỉ issuer có private key)
-                  └──────────────┘
-                  ┌──────────────┐
-   public key  ──▶│   VERIFY()   │──▶ ✓/✗         (ai cũng có thể có public key)
-                  └──────────────┘
-```
+| Thao tác RSA | Khóa cần |
+| --- | --- |
+| Sign | Private key chỉ ở issuer |
+| Verify | Public key từ nguồn đã tin cậy |
 
 ### 5.1. Bên trong phép ký RSA
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│ 1. h = SHA256(SigningInput)            → 32 byte               │
-│                                                                │
-│ 2. Bọc h vào cấu trúc DigestInfo (DER) ghi rõ "đây là SHA-256":│
-│      DigestInfo = AlgorithmIdentifier(sha256) || OCTET(h)      │
-│                                                                │
-│ 3. PKCS#1 v1.5 padding cho đủ độ dài modulus (vd 256 byte):    │
-│      EM = 0x00 || 0x01 || 0xFF...0xFF || 0x00 || DigestInfo    │
-│           └─ chuỗi 0xFF lấp đầy khoảng giữa ─┘                 │
-│                                                                │
-│ 4. m = số nguyên từ EM                                         │
-│    signature = m^d mod n     (d = số mũ private, n = modulus)  │
-│                                                                │
-│ 5. base64url(signature)   → với RSA-2048: 256 byte → ~342 ký tự│
-╰────────────────────────────────────────────────────────────────╯
+```text
+1. h = SHA256(SigningInput)            → 32 byte
+
+2. Bọc h vào cấu trúc DigestInfo (DER) ghi rõ "đây là SHA-256":
+     DigestInfo = AlgorithmIdentifier(sha256) || OCTET(h)
+
+3. PKCS#1 v1.5 padding cho đủ độ dài modulus (vd 256 byte):
+     EM = 0x00 || 0x01 || 0xFF...0xFF || 0x00 || DigestInfo
+
+4. m = số nguyên từ EM
+   signature = m^d mod n     (d = số mũ private, n = modulus)
+
+5. base64url(signature)   → với RSA-2048: 256 byte → ~342 ký tự
 ```
 
 ### 5.2. Bên trong phép verify RSA
 
-```diagram
+```text
 1. s   = signature (số nguyên)
 2. m'  = s^e mod n          (e = số mũ public, thường 65537)
 3. Tách EM' từ m', kiểm tra padding 0x00 01 FF..00 đúng chuẩn
@@ -242,17 +220,16 @@ Kẻ tấn công có public key `(n, e)` nhưng **không** có `d`. Không có `
 
 `ES256` = **ECDSA** trên đường cong **P-256** (secp256r1) + **SHA-256**. Cũng bất đối xứng như RSA nhưng dựa trên **đường cong elliptic** — khóa nhỏ hơn nhiều mà độ an toàn tương đương.
 
-```diagram
-RSA-2048   ≈   ECDSA P-256   (cùng mức ~112-128 bit security)
-private key ~1190 byte        private key 32 byte
-signature   256 byte          signature   64 byte
-```
+| Thuật toán | Chữ ký thô | Lưu ý về độ mạnh |
+| --- | --- | --- |
+| RS256 với RSA-2048 | 256 byte | Mức an toàn ước tính thấp hơn RSA-3072 |
+| ES256 với P-256 | 64 byte | Thường được đối chiếu khoảng 128 bit an toàn; không so độ dài key serialized trực tiếp |
 
 ### 6.1. Chữ ký là một cặp số (r, s)
 
 ECDSA không trả về một con số như RSA mà trả về **hai số nguyên `r` và `s`**, mỗi số 32 byte với P-256:
 
-```diagram
+```text
 1. h = SHA256(SigningInput)           (lấy 256 bit trái nếu cần)
 2. Chọn k ngẫu nhiên (hoặc deterministic theo RFC 6979)
 3. Điểm R = k × G  (G = generator của đường cong)
@@ -265,12 +242,9 @@ ECDSA không trả về một con số như RSA mà trả về **hai số nguyê
 
 Khác với các thư viện crypto truyền thống trả `(r, s)` ở dạng **DER** (có độ dài thay đổi), JWS (RFC 7518 §3.4) bắt buộc encode bằng cách **nối thẳng `r || s`** dưới dạng số byte cố định:
 
-```diagram
-JWS ES256 signature = base64url( R_bytes(32) || S_bytes(32) )
-                                  └──── đúng 64 byte ────┘
-
-DER (KHÔNG dùng cho JWS):
-   30 44 02 20 <r...> 02 20 <s...>   ← có tag/length, dài thay đổi
+```text
+JWS ES256: base64url(R_bytes(32) || S_bytes(32))
+DER:       30 44 02 20 <r...> 02 20 <s...>   (ví dụ minh họa)
 ```
 
 > [!WARNING]
@@ -315,19 +289,7 @@ DER (KHÔNG dùng cho JWS):
 | `EdDSA` | Ed25519 | Bất đối xứng | private | public | 64 byte | Hiện đại, chống lỗi implement |
 | `none` | (không ký) | — | — | — | rỗng | ⚠️ KHÔNG dùng — xem doc security |
 
-```diagram
-Tốc độ verify (tương đối, càng phải càng nhanh):
-   RS256  ████████████████████   (verify RSA cực nhanh vì e nhỏ)
-   ES256  ██████████
-   EdDSA  ████████████
-   HS256  ████████████████████████ (HMAC nhanh nhất tuyệt đối)
-
-Tốc độ ký (tương đối):
-   HS256  ████████████████████████
-   ES256  ██████████████
-   EdDSA  ████████████████
-   RS256  ████                      (ký RSA chậm vì d lớn)
-```
+Không suy ra thứ tự hiệu năng từ loại thuật toán. Nếu verify là hot path, đo cùng phần cứng, thư viện, key size và cấu hình cache. Đọc bảng trên như đặc tính định tính, không phải benchmark.
 
 > [!NOTE]
 > RSA **verify nhanh, ký chậm** (vì `e=65537` nhỏ còn `d` rất lớn). Hệ phát hành ít, verify nhiều (1 Auth Server, nghìn request verify/giây) → RSA hợp lý. ECDSA cân bằng hơn giữa ký và verify.
@@ -342,10 +304,7 @@ Với **HS256**, verify = tính lại HMAC rồi **so sánh** với chữ ký nh
 
 So sánh chuỗi kiểu thông thường **dừng ngay khi gặp byte đầu tiên khác nhau**:
 
-```diagram
-"abcdefgh" vs "abcXXXXX"   → khác ở vị trí 4 → return sau 4 bước
-"aXXXXXXX" vs "abcdefgh"   → khác ở vị trí 2 → return sau 2 bước (nhanh hơn!)
-```
+So sánh dừng ở byte khác đầu tiên có thời gian chạy phụ thuộc vị trí khác nhau. Dùng thư viện kiểm chữ ký/MAC hoặc primitive so sánh hằng thời gian thích hợp.
 
 Chênh lệch thời gian này rò rỉ "đoán đúng được bao nhiêu byte đầu". Kẻ tấn công đo thời gian phản hồi, dò từng byte chữ ký — về lý thuyết có thể ghép dần ra chữ ký hợp lệ mà không cần biết secret.
 
@@ -353,7 +312,7 @@ Chênh lệch thời gian này rò rỉ "đoán đúng được bao nhiêu byte 
 
 Phải so sánh **toàn bộ độ dài, luôn tốn cùng thời gian** dù khác ở đâu:
 
-```diagram
+```text
 diff = 0
 for i in 0..len:
     diff |= a[i] XOR b[i]     ← luôn duyệt hết, không return sớm
@@ -451,22 +410,12 @@ const claims = jwt.verify(token, secret, { algorithms: ['HS256'] });
 
 ## 12. Tóm tắt — Cheat sheet
 
-```diagram
-╭───────────────────────────────────────────────────────────────╮
-│  SigningInput = b64url(header) + "." + b64url(payload)        │
-│  signature    = base64url( SIGN(key, SigningInput) )          │
-│  token        = SigningInput + "." + signature                │
-│                                                               │
-│  HS256 → HMAC: H(K⊕opad || H(K⊕ipad || m))   [đối xứng]       │
-│  RS256 → m^d mod n, padding PKCS#1 v1.5       [bất đối xứng]  │
-│  PS256 → như RS256 nhưng padding PSS (có salt)                │
-│  ES256 → ECDSA P-256, chữ ký = r‖s (64 byte)                  │
-│  EdDSA → Ed25519, deterministic, chống lỗi implement          │
-│                                                               │
-│  Verify HMAC → so sánh CONSTANT-TIME                          │
-│  Verify RSA  → s^e mod n, check padding + hash                │
-╰───────────────────────────────────────────────────────────────╯
-```
+| Thuật toán | Điểm cần nhớ |
+| --- | --- |
+| HS256 | HMAC với shared secret; verifier cũng có thể tạo MAC |
+| RS256 / PS256 | Chữ ký RSA, nhưng dùng PKCS#1 v1.5 và PSS tương ứng |
+| ES256 | JWS nối `r` và `s` thành 64 byte trước khi Base64URL |
+| EdDSA | Dùng biến thể và policy của hệ thống; ví dụ Ed25519 |
 
 **3 nguyên tắc xương sống:**
 

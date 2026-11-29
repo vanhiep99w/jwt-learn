@@ -27,18 +27,10 @@ description: "Mô hình hóa mối đe dọa cho hệ thống dùng JWT: tài s�
 
 Người ta hay học bảo mật JWT theo kiểu "danh sách lỗ hổng": `alg:none`, secret yếu, `kid` injection... Nhưng học rời rạc như thế dễ vá chỗ này hở chỗ kia. **Threat model** lật ngược cách tiếp cận: trước hết hỏi *bảo vệ cái gì, khỏi ai, ở đâu* — rồi từng lỗ hổng cụ thể tự hiện ra như hệ quả.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│   CÁCH TIẾP CẬN "DANH SÁCH LỖ HỔNG"   vs   CÁCH TIẾP CẬN "THREAT MODEL"      │
-├─────────────────────────────────────────────────────────────────────────────┤
-│   "alg:none là gì? vá thế nào"            "Token bị giả mạo bằng cách nào?"   │
-│   "kid injection là gì? vá thế nào"        → chữ ký yếu/bỏ qua → alg:none,    │
-│   ... (học thuộc N lỗ hổng rời)              confusion, secret yếu...          │
-│                                            "Token bị đánh cắp bằng cách nào?" │
-│   ✗ vá theo case → dễ sót case mới          → XSS, MITM, log rò, lưu sai chỗ  │
-│                                            ✓ phủ theo MỤC TIÊU kẻ tấn công    │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+| Cách tiếp cận | Câu hỏi |
+| --- | --- |
+| Danh sách lỗ hổng | Đã kiểm lỗi quen thuộc chưa? |
+| Threat model | Tài sản nào cần bảo vệ? Ranh giới tin cậy ở đâu? Kiểm soát nào giảm rủi ro và kiểm chứng thế nào? |
 
 > [!IMPORTANT]
 > Threat modeling trả lời bốn câu hỏi của Adam Shostack: **(1) Ta đang xây gì?** (sơ đồ luồng) **(2) Cái gì có thể sai?** (STRIDE) **(3) Ta làm gì với nó?** (phòng thủ) **(4) Ta làm có tốt không?** (đánh giá lại). Doc này áp bốn câu đó vào JWT, rồi các bài sau ([Common Vulnerabilities](/security/common-vulnerabilities/), [XSS/CSRF](/security/xss-csrf-token-theft/), [Secure Storage](/security/secure-storage/)) mổ sâu từng nhánh.
@@ -47,25 +39,19 @@ Người ta hay học bảo mật JWT theo kiểu "danh sách lỗ hổng": `alg
 
 ## 2. Tài sản cần bảo vệ & kẻ tấn công
 
-```
-┌──────────────────────── TÀI SẢN (ASSETS) ────────────────────────┐
-│  A1. Khóa ký (signing key)      → lộ = giả MỌI token (thảm họa)   │
-│  A2. Token đang hiệu lực        → trộm = mạo danh trong TTL        │
-│  A3. Refresh token / store      → trộm = phiên dài hạn            │
-│  A4. Danh tính & quyền (claims) → giả = leo thang đặc quyền        │
-│  A5. Dữ liệu trong payload      → đọc = lộ thông tin (nếu nhét PII)│
-└────────────────────────────────────────────────────────────────────┘
-```
+| Tài sản | Cần bảo vệ |
+| --- | --- |
+| Khóa ký | Giới hạn quyền ký, không xuất private key nếu dùng KMS, có runbook xoay khẩn |
+| Access và refresh token | Giới hạn TTL, audience, kênh truyền và nơi lưu |
+| Claims và chính sách | Chỉ tin dữ liệu đã xác minh và giới hạn theo profile |
+| Log và trace | Giữ đủ dữ liệu điều tra nhưng không ghi raw token hay secret |
 
-```
-┌──────────────────── KẺ TẤN CÔNG (THREAT ACTORS) ──────────────────┐
-│  T1. Người ngoài qua mạng     — chặn/sửa request (MITM, sniff)     │
-│  T2. Script độc trong trình duyệt nạn nhân (XSS) — đọc token       │
-│  T3. Client độc / user hợp lệ tò mò — tự sửa token mình giữ        │
-│  T4. Người trong nội bộ / log — đọc token rò ra log, URL, cache    │
-│  T5. Kẻ chiếm được 1 service — dùng vị thế đó tấn công verify/JWKS │
-└────────────────────────────────────────────────────────────────────┘
-```
+| Nguồn rủi ro | Ranh giới cần xem xét |
+| --- | --- |
+| Bên ngoài qua mạng | TLS và xác thực endpoint |
+| JavaScript không tin cậy | Render an toàn, CSP, không đưa token dài hạn ra browser |
+| Service hoặc tài khoản bị xâm nhập | Giới hạn audience/scope và kiểm danh tính từng hop |
+| Người có quyền vận hành | Quyền tối thiểu với khóa, store và log; có audit |
 
 > [!NOTE]
 > Xếp hạng tài sản giúp ưu tiên phòng thủ: **A1 (khóa ký) là tài sản tối thượng** — lộ khóa thì mọi biện pháp khác vô nghĩa (kẻ tấn công ký token hợp lệ tùy ý). Vì vậy bảo vệ khóa (KMS/HSM, xoay khóa — xem [Key Rotation](/cryptography/key-rotation/)) đứng đầu mọi danh sách.
@@ -117,27 +103,13 @@ RANH GIỚI TIN CẬY (mỗi mũi tên qua biên = điểm cần phòng thủ):
 
 Mỗi giai đoạn vòng đời token mở ra một nhóm tấn công riêng:
 
-```
-┌──────────┬───────────────────────────────────┬──────────────────────────────┐
-│ Giai đoạn│ Mối đe dọa                          │ Phòng thủ chính              │
-├──────────┼───────────────────────────────────┼──────────────────────────────┤
-│ ① CẤP    │ cấp token cho danh tính giả        │ xác thực mạnh + MFA          │
-│          │ cấp quá nhiều quyền / TTL dài       │ tối thiểu claim, TTL ngắn    │
-│          │ lộ khóa ký                          │ KMS/HSM, xoay khóa           │
-├──────────┼───────────────────────────────────┼──────────────────────────────┤
-│ ② TRUYỀN │ sniff token (HTTP trần)            │ TLS bắt buộc                 │
-│          │ token rò vào URL/log/Referer        │ token ở header, không ở URL  │
-├──────────┼───────────────────────────────────┼──────────────────────────────┤
-│ ③ LƯU    │ XSS đọc token (localStorage)        │ httpOnly cookie / memory     │
-│          │ token còn trong cache/lịch sử       │ không lưu nơi JS đọc bừa     │
-├──────────┼───────────────────────────────────┼──────────────────────────────┤
-│ ④ VERIFY │ alg:none, alg confusion, kid inj    │ allowlist alg, ghim issuer   │
-│          │ bỏ qua exp/aud/iss, secret yếu      │ verify ĐỦ cổng, secret mạnh  │
-├──────────┼───────────────────────────────────┼──────────────────────────────┤
-│ ⑤ THU HỒI│ token bị trộm vẫn dùng tới hết hạn  │ TTL ngắn + denylist + rotation│
-│          │ logout không thật sự hủy            │ revoke refresh + valid_after │
-└──────────┴───────────────────────────────────┴──────────────────────────────┘
-```
+| Giai đoạn | Mối đe dọa | Phòng thủ |
+| --- | --- | --- |
+| Cấp | Cấp quá quyền hoặc tới sai client | Xác thực client/chủ thể; giới hạn scope, audience và TTL |
+| Truyền | Lộ credential | TLS và không gửi qua URL |
+| Lưu | Script đọc hoặc cookie bị dùng ngoài dự kiến | BFF/secure storage; CSRF protection khi dùng cookie |
+| Verify | Chấp nhận token sai loại, sai issuer hoặc sai API | Allowlist, chữ ký, claims và phân quyền |
+| Thu hồi | Access token cũ vẫn được chấp nhận | TTL ngắn và kiểm trạng thái nếu cần thu hồi ngay |
 
 > [!TIP]
 > Cách dùng bảng này: với mỗi giai đoạn, hỏi "ở đây kẻ tấn công làm gì được?". Phần lớn lỗ hổng JWT nổi tiếng rơi vào giai đoạn ④ VERIFY (xem [Common Vulnerabilities](/security/common-vulnerabilities/) và [Algorithm Confusion](/security/algorithm-confusion/)) và ③ LƯU (xem [Secure Storage](/security/secure-storage/)).
@@ -216,18 +188,14 @@ Vector: sửa claim roles/scope (kết hợp T); claim confusion (verifier đọ
 Phòng thủ: verify chữ ký + kiểm aud/iss đúng; quyền tươi; TTL ngắn cho cửa sổ stale.
 ```
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  STRIDE ⇄ PHÒNG THỦ JWT (tóm tắt ma trận)                                    │
-├───────────────┬──────────────────────────┬──────────────────────────────────┤
-│ S Spoofing    │ giả danh                  │ allowlist alg, secret mạnh, MFA   │
-│ T Tampering   │ sửa claim                 │ verify chữ ký (luôn)              │
-│ R Repudiation │ chối hành động            │ jti + audit log                  │
-│ I Info disc.  │ lộ payload/log            │ tối thiểu claim, không log token  │
-│ D DoS         │ quá tải verify/JWKS       │ giới hạn size, cache JWKS         │
-│ E Elevation   │ leo quyền                 │ kiểm aud/iss, quyền tươi, TTL ngắn│
-└───────────────┴──────────────────────────┴──────────────────────────────────┘
-```
+| STRIDE | Câu hỏi với JWT | Kiểm soát ví dụ |
+| --- | --- | --- |
+| Spoofing | Có xác thực đúng issuer và caller? | Khóa tin cậy, `iss`, `aud`, danh tính workload |
+| Tampering | Thay nội dung có bị phát hiện? | Verify chữ ký và không tin claims trước khi xác minh |
+| Repudiation | Có truy vết được thao tác? | Audit log và phân quyền truy cập log |
+| Information disclosure | Token có lọt vào log hoặc lưu không an toàn? | TLS, redaction và giảm dữ liệu trong payload |
+| Denial of service | Xác minh có gây khuếch đại tải? | Cache JWKS, cooldown và rate limit |
+| Elevation of privilege | Quyền có bị dùng sai phạm vi? | Kiểm scope, đối tượng tài nguyên và policy từng thao tác |
 
 > [!IMPORTANT]
 > STRIDE cho thấy phòng thủ JWT không chỉ là "verify chữ ký": chữ ký chống S/T/E phần giả mạo, nhưng I (lộ payload), D (token bomb/JWKS storm), R (audit) cần biện pháp khác. Bảo mật JWT là **phòng thủ nhiều lớp**, không một viên đạn bạc.
@@ -238,26 +206,7 @@ Phòng thủ: verify chữ ký + kiểm aud/iss đúng; quyền tươi; TTL ng�
 
 Cây tấn công phân rã một mục tiêu thành các cách đạt được nó — giúp thấy mọi nhánh cần chặn:
 
-```
-MỤC TIÊU: chiếm phiên của nạn nhân (hành động như họ)
-│
-├── (A) GIẢ token mới (không cần trộm)
-│       ├── alg:none được chấp nhận ............... [Common Vulns]
-│       ├── alg confusion RS256→HS256 ............. [Algorithm Confusion]
-│       ├── brute-force HMAC secret yếu ........... [Common Vulns]
-│       └── lộ KHÓA KÝ (A1) → ký tùy ý ............ [Key Rotation: KMS/HSM]
-│
-├── (B) TRỘM token đang hiệu lực
-│       ├── XSS đọc token ở localStorage .......... [XSS/CSRF, Secure Storage]
-│       ├── MITM trên HTTP trần .................... [TLS bắt buộc]
-│       ├── token rò vào log / URL / Referer ...... [không log token, header-only]
-│       └── trộm refresh → gia hạn dài hạn ........ [Access vs Refresh]
-│
-└── (C) LẠM DỤNG token hợp lệ
-        ├── replay token đã chặn được ............. [exp ngắn + jti + TLS]
-        ├── dùng token sai audience ............... [kiểm aud]
-        └── dùng token sau khi đáng-lẽ-bị-thu-hồi . [denylist + valid_after]
-```
+Để đánh giá rủi ro chiếm phiên, rà ba nhóm kiểm soát: **nguồn gốc token** (khóa và thuật toán), **nơi token đi qua** (TLS, storage, redaction) và **giới hạn quyền sau khi cấp** (audience, scope, expiry và thu hồi). Đặt test tại ranh giới có trách nhiệm chặn từng nhóm.
 
 ```
 Đọc cây: để bảo vệ phiên, phải chặn CẢ BA nhánh A, B, C.
@@ -355,14 +304,12 @@ policy -> reject: Không
 
 Sau khi chạy STRIDE cho luồng này, ta rút ra danh sách phòng thủ *tối thiểu nhưng đủ*:
 
-```
-□ Gateway VÀ payment-service đều verify (allowlist alg + aud + chữ ký + exp)
-□ scope/quyền nằm trong claim ĐÃ KÝ (client không tự nâng quyền được)
-□ KHÔNG bao giờ số thẻ/PII trong JWT payload
-□ Log audit (jti, sub, ip, amount) cho mỗi giao dịch
-□ TTL access ngắn (10') → token trộm hết giá trị nhanh
-□ Step-up auth (xác thực lại) cho giao dịch giá trị lớn → xem §9
-```
+- [ ] Gateway VÀ payment-service đều verify (allowlist alg + aud + chữ ký + exp)
+- [ ] scope/quyền nằm trong claim ĐÃ KÝ (client không tự nâng quyền được)
+- [ ] KHÔNG bao giờ số thẻ/PII trong JWT payload
+- [ ] Log audit (jti, sub, ip, amount) cho mỗi giao dịch
+- [ ] TTL access ngắn (10') → token trộm hết giá trị nhanh
+- [ ] Step-up auth (xác thực lại) cho giao dịch giá trị lớn → xem §9
 
 ---
 
@@ -393,15 +340,7 @@ Luồng:
       → token trộm KHÔNG kèm được DPoP hợp lệ (kẻ trộm không có private key) ⇒ từ chối
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  TẠI SAO DPoP CHẶN TOKEN THEFT:                                            │
-│    access token nhúng jkt = SHA-256(public key client)                     │
-│    kẻ trộm có access token NHƯNG không có private key                      │
-│    → không ký được DPoP proof khớp jkt → server từ chối                     │
-│    ⇒ token trộm hết giá trị (proof-of-possession, không còn là bearer)     │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+DPoP ràng buộc token với khóa của client. API phải xác minh proof tương ứng với token và request; có access token thôi chưa đủ. Cơ chế này không ngăn việc lạm dụng phiên khi cả khóa hoặc môi trường chạy client đã bị xâm nhập.
 
 ### mTLS (mutual TLS) — ràng buộc bằng chứng chỉ client
 
@@ -451,17 +390,15 @@ HIỂU LẦM 3: "Token nằm ở client nên server không lo"
 
 ## 11. Checklist tư duy threat-modeling
 
-```
-□ Đã liệt kê TÀI SẢN (khóa ký, token, refresh, claims, PII)?
-□ Đã xác định KẺ TẤN CÔNG (ngoài mạng, XSS, client độc, nội bộ)?
-□ Đã vẽ luồng dữ liệu + đánh dấu RANH GIỚI TIN CẬY?
-□ Với mỗi biên: dữ liệu qua đó bị đọc/sửa/chặn được không?
-□ Đã chạy STRIDE cho từng thành phần (issuer, transport, store, verifier)?
-□ Đã dựng ATTACK TREE cho mục tiêu chính (chiếm phiên) và chặn mọi lá?
-□ Đã XẾP HẠNG rủi ro và ưu tiên khóa ký + verify đúng lên đầu?
-□ Đã kiểm 3 hiểu lầm nền tảng không tồn tại trong hệ thống?
-□ Đã lên kế hoạch ĐÁNH GIÁ LẠI khi kiến trúc thay đổi?
-```
+- [ ] Đã liệt kê TÀI SẢN (khóa ký, token, refresh, claims, PII)?
+- [ ] Đã xác định KẺ TẤN CÔNG (ngoài mạng, XSS, client độc, nội bộ)?
+- [ ] Đã vẽ luồng dữ liệu + đánh dấu RANH GIỚI TIN CẬY?
+- [ ] Với mỗi biên: dữ liệu qua đó bị đọc/sửa/chặn được không?
+- [ ] Đã chạy STRIDE cho từng thành phần (issuer, transport, store, verifier)?
+- [ ] Đã dựng ATTACK TREE cho mục tiêu chính (chiếm phiên) và chặn mọi lá?
+- [ ] Đã XẾP HẠNG rủi ro và ưu tiên khóa ký + verify đúng lên đầu?
+- [ ] Đã kiểm 3 hiểu lầm nền tảng không tồn tại trong hệ thống?
+- [ ] Đã lên kế hoạch ĐÁNH GIÁ LẠI khi kiến trúc thay đổi?
 
 > [!TIP]
 > Threat model không phải tài liệu làm một lần rồi bỏ. Mỗi khi thêm service verify token mới, đổi nơi lưu token, hay thêm loại client (mobile/SPA), hãy chạy lại checklist — attack surface vừa thay đổi.
@@ -483,27 +420,9 @@ HIỂU LẦM 3: "Token nằm ở client nên server không lo"
 
 ## 13. Tóm tắt — Cheat sheet
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│  THREAT MODEL JWT = 4 câu hỏi:                                            │
-│    1 Xây gì? (luồng + ranh giới tin cậy)                                  │
-│    2 Gì có thể sai? (STRIDE: S/T/R/I/D/E)                                  │
-│    3 Làm gì với nó? (phòng thủ nhiều lớp)                                  │
-│    4 Làm tốt không? (đánh giá lại khi đổi)                                 │
-│                                                                            │
-│  TÀI SẢN xếp hạng: KHÓA KÝ (tối cao) > token > refresh > claims > PII      │
-│  CLIENT = VÙNG KHÔNG TIN CẬY → payload công khai, mọi thứ client bị thao túng│
-│                                                                            │
-│  ATTACK SURFACE 5 giai đoạn: Cấp → Truyền → Lưu → VERIFY → Thu hồi         │
-│     (VERIFY & LƯU là nơi nhiều lỗ hổng nổi tiếng nhất)                     │
-│                                                                            │
-│  ƯU TIÊN: 1 bảo vệ khóa ký  2 verify đúng (alg/secret/cổng)               │
-│           3 chống trộm (httpOnly/TLS/CSP)  4 thu hồi  5 audit/size/JWKS    │
-│                                                                            │
-│  3 HIỂU LẦM GỐC cần diệt: "payload mã hóa" / "có ký là bất khả giả" /      │
-│     "token ở client nên an toàn"                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+- Vẽ tài sản và ranh giới tin cậy.
+- Dùng STRIDE để đặt câu hỏi cho từng ranh giới.
+- Chọn kiểm soát theo rủi ro rồi kiểm chứng bằng test và dữ liệu vận hành.
 
 **3 nguyên tắc xương sống:**
 

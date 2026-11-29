@@ -75,17 +75,9 @@ Băng chuyền không chạy nếu thiếu nguyên liệu. Trạm đầu chỉ l
 | **Key** | Khóa để ký — secret (HMAC) hoặc private key (RSA/ECDSA) | chuỗi bí mật hoặc PEM key |
 | **Options** | alg, kid (key ID), typ, expiresAt... | `{ algorithm: 'HS256', keyid: 'key-1' }` |
 
-```diagram
-   Nhập: claims  +  key  +  options
-            │        │          │
-            └────────┴──────────┘
-                     │
-                     ▼
-        Validate: có đủ 3 thứ không?
-        ├── thiếu key      → LỖI (không thể ký)
-        ├── claims rỗng    → warning (token vô nghĩa)
-        └── alg không rõ   → LỖI (không biết thuật toán nào)
-```
+- Claims hợp lệ theo profile.
+- Khóa ký và thuật toán được cấu hình.
+- Metadata như `kid` để verifier tra đúng khóa trong tập khóa tin cậy.
 
 ### 3.2. Quyết định quan trọng nhất trạm này: chọn `alg`
 
@@ -129,17 +121,7 @@ Ba trường thường gặp:
 
 Khi issuer **xoay vòng key** (key rotation — đổi key theo quý/năm), cùng lúc có nhiều key "sống". Verifier cần biết token này ký bằng key nào. `kid` chính là nhãn dán trên mỗi key:
 
-```diagram
-   Issuer có 2 key đang sống:
-      key-2024-Q2 (cũ, đang dần retire)
-      key-2024-Q3 (mới, active)
-
-   Token mới ký → ghi kid: "key-2024-Q3" vào header
-                          │
-                          ▼
-   Verifier đọc kid → lấy đúng key-2024-Q3 để verify
-                     (không phải thử mù quáng từng key)
-```
+Trong overlap, issuer ký bằng `key-2024-Q3` nhưng verifier vẫn cần hiểu `key-2024-Q2` để kiểm token cũ còn hạn. Ghi `kid` của khóa thực sự dùng để ký.
 
 > [!TIP]
 > Không có `kid`, verifier phải **thử từng key** trong JWKS xem cái nào verify thành công — vừa chậm vừa nguy hiểm. Issuer đặt `kid` là tốt nghiệp cơ bản khi có từ 2 key trở lên. Xem chi tiết JWKS ở [jwk-and-jwks](/cryptography/jwk-and-jwks/).
@@ -185,25 +167,16 @@ Base64 thường dùng 3 ký tự gây rắc rối:
 
 JWT đi trong header `Authorization: Bearer ...` hoặc query string `?token=...`, nên **bắt buộc** dùng phiên bản URL-safe:
 
-```diagram
-   JSON:           {"alg":"HS256","typ":"JWT"}
-
-   Base64 thường:  eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9=
-                                                  ↑ ký tự = gây rối trong URL
-
-   Base64URL:      eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
-                                                  ↑ bỏ padding, URL-safe
-```
+| Chuỗi đầu vào UTF-8 | Base64 | Base64URL của JWS |
+| --- | --- | --- |
+| `{"alg":"HS256"}` | `eyJhbGciOiJIUzI1NiJ9` | `eyJhbGciOiJIUzI1NiJ9` |
+| `Hello` | `SGVsbG8=` | `SGVsbG8` |
 
 ### 6.2. Encode ≠ Encrypt (nhắc lại lần thứ N)
 
 Đây là điều quan trọng nhất trạm này: **base64url không phải mã hoá**. Nó chỉ là *cách viết lại* dữ liệu dùng bảng ký tự khác — hoàn toàn **đảo ngược được** trong 1 giây.
 
-```diagram
-   {"alg":"HS256"}   ◄──base64url──►   eyJhbGciOiJIUzI1NiJ9
-        JSON                                token
-   └── ai cũng decode ngược lại được ──┘
-```
+Ví dụ `eyJhbGciOiJIUzI1NiJ9` decode thành `{"alg":"HS256"}` mà không cần khóa. Base64URL chỉ đổi biểu diễn, không mã hóa.
 
 <Callout type="error" title="Encode không giấu gì cả">
 Đừng nhầm base64url với mã hoá. Payload sau khi encode vẫn **ai cũng đọc được** — chỉ cần paste lên jwt.io hoặc gọi `atob()`. Đây là lý do payload JWT là **thông tin công khai**, không bao giờ nhét secret vào. Muốn thực sự giấu nội dung phải dùng [JWE](/cryptography/jwe-encrypted-token/) (encrypt thật), không phải JWT thường.
@@ -217,20 +190,11 @@ Trạm này ngắn nhưng là **trái tim** của toàn bộ cơ chế chữ ký
 
 ### 7.1. Công thức Signing Input
 
-```diagram
-   signingInput = base64url(header_json) + "." + base64url(payload_json)
-
-   Tức là:
-   ┌─────────────┐  .  ┌──────────────┐
-   │  b64header  │     │  b64payload  │   ← nối bằng dấu chấm
-   └─────────────┘     └──────────────┘
-                              │
-                              ▼
-                    đây là phần được KÝ
-                    (không phải JSON gốc!)
+```text
+signingInput = BASE64URL(header_json) + "." + BASE64URL(payload_json)
 ```
 
-```diagram
+```text
    header_json  = {"alg":"HS256","typ":"JWT"}
    payload_json = {"sub":"123","role":"user"}
 
@@ -238,7 +202,6 @@ Trạm này ngắn nhưng là **trái tim** của toàn bộ cơ chế chữ ký
    b64(payload) = eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9
 
    signingInput = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9"
-                  └────────────── chính chuỗi này được đưa vào máy ký ──────────────┘
 ```
 
 ### 7.2. Hai đặc tính quan trọng của Signing Input
@@ -258,19 +221,7 @@ Trạm này ngắn nhưng là **trái tim** của toàn bộ cơ chế chữ ký
 
 ### 8.1. Ý tưởng chung — không cần hiểu toán
 
-```diagram
-   Đầu vào trạm 6:
-      signingInput (chuỗi byte)
-      key          (khóa bí mật)
-
-   Máy ký làm gì:
-      SIGN(key, signingInput) → signature (chuỗi byte ngẫu nhiên)
-
-   Đặc tính:
-      ✗ Không đảo ngược được:  có signature, không tìm ra key
-      ✗ Không giả mạo được:    không có key, không tạo ra signature đúng cho input mới
-      ✓ Verify được:           chỉ cần key phù hợp (HMAC: cùng secret; RSA: public key)
-```
+Hàm ký nhận bytes signing input và khóa tương ứng với thuật toán đã cấu hình. Nó trả chữ ký hoặc MAC dạng bytes; không thay đổi JSON claims.
 
 Giống như **đóng dấu sáp đỏ**: bạn cần **khuôn dấu** (key) để tạo hình in, và mỗi khuôn in ra một hình khác nhau. Không có khuôn, bạn không thể in ra hình giống hệt — dù bạn có nhìn thấy dấu đã in.
 
@@ -298,28 +249,17 @@ Chi tiết toán học nằm ở [signature-deep-dive](/internals/signature-deep
   }}
 />
 
-```diagram
-   HS256 (đối xứng):                 RS256 (bất đối xứng):
-   ┌──────────────────────┐          ┌──────────────────────┐
-   │ secret = "abc123..." │          │ private key ──ký──▶  │
-   │       │              │          │ public key ──verify─▶│
-   │       ├──ký──▶ sig   │          │   (ai cũng có)       │
-   │       └──verify──▶ ✓ │          │                      │
-   │ (cùng 1 chìa)        │          │ (2 chìa: 1 riêng 1   │
-   └──────────────────────┘          │  chung)              │
-                                     └──────────────────────┘
-```
+| Họ thuật toán | Ký bằng | Verify bằng |
+| --- | --- | --- |
+| HS256 | Shared secret | Cùng shared secret |
+| RS256 | Private key RSA | Public key RSA |
+| ES256 | Private key EC | Public key EC tương ứng |
 
 ### 8.3. Sau khi ký — encode chữ ký luôn
 
 Output của máy ký là **byte ngẫu nhiên** (không phải text). Trạm 6 luôn **kết thúc bằng việc base64url** chữ ký đó, để ghép vào chuỗi token ở trạm 7:
 
-```diagram
-   SIGN(key, signingInput) → <32 bytes ngẫu nhiên>      (raw signature)
-                                    │
-                                    ▼
-                          base64url(...) → "kq3F...kM"   (b64signature)
-```
+Base64URL kết quả ký để tạo phần `signature` của JWS. Với HS256, MAC 32 byte mã hóa thành 43 ký tự không padding.
 
 <Callout title="Chữ ký trông 'ngẫu nhiên' nhưng không phải ngẫu nhiên">
 Dù signature decode ra là mớ byte vô nghĩa, nó **hoàn toàn deterministic** — cùng key + cùng input luôn ra cùng signature. Bạn ký lại đúng token sẽ ra đúng chuỗi giống hệt. Tính "ngẫu nhiên" chỉ là do output của hàm băm trông loạn — nhưng nó xác định 100%.
@@ -333,16 +273,8 @@ Trạm cuối chỉ là công việc dán tem: ghép Signing Input và chữ ký
 
 ### 9.1. Công thức cuối cùng
 
-```diagram
-   token = signingInput + "." + base64url(signature)
-
-   Tức là:
-   ┌─────────────┐  .  ┌──────────────┐  .  ┌──────────────┐
-   │  b64header  │     │  b64payload  │     │  b64signature│
-   └─────────────┘     └──────────────┘     └──────────────┘
-   └──────── signingInput ────────┘         └─── con dấu ──┘
-
-   = "eyJhbG...J9.eyJzdWIi...J9.kq3F...kM"
+```text
+token = signingInput + "." + BASE64URL(signature)
 ```
 
 Hai dấu chấm, ba phần. Đó là token cuối cùng — sẵn sàng gửi đi qua HTTP header, query string, cookie, bất kỳ đâu.
@@ -357,10 +289,7 @@ Dạng `Header.Payload.Signature` được RFC 7519 gọi là **Compact Serializ
 | **URL-safe** | Không cần thêm wrapper JSON, đi thẳng vào URL/header |
 | **Phân tách nhanh** | Verifier tách bằng dấu chấm trong 1 phép split, không parse JSON |
 
-```diagram
-   Compact (JWT dùng):     eyJ...J9.eyJ...J9.kq3...kM        ← 3 phần, tách bằng dấu chấm
-   JSON (không dùng):      {"header":"eyJ..","payload":"eyJ..","sig":"kq.."}  ← dài hơn, phải parse JSON
-```
+JWS Compact dùng hai dấu chấm và không có JSON wrapper. [JWS JSON Serialization](https://www.rfc-editor.org/rfc/rfc7515#section-7.2) là một format khác, không thay cho JWT Compact trong ví dụ này.
 
 > [!NOTE]
 > Dạng compact bắt buộc **không chứa khoảng trắng, không xuống dòng**. Đó là lý do token JWT thường là một chuỗi dài dằng dặc trên một dòng — không phải vì lười format, mà vì spec yêu cầu vậy để đi trong HTTP header.
@@ -386,43 +315,47 @@ Giờ áp dụng cả 7 trạm cho một ví dụ cụ thể, tính ra token th�
 
 ### 10.2. Đi qua 7 trạm
 
-```diagram
-╭─ Trạm 2-3: Serialize JSON ──────────────────────────────────────────────╮
-│  header_json  = {"alg":"HS256","typ":"JWT"}                             │
-│  payload_json = {"sub":"1234567890","name":"John Doe","iat":1516239022} │
-╰─────────────────────────────────────────────────────────────────────────╯
-                              │
-                              ▼
-╭─ Trạm 4: Base64URL encode ─────────────────────────────────────────────╮
-│  b64(header)  = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9                   │
-│  b64(payload) = eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw    │
-│                 ImlhdCI6MTUxNjIzOTAyMn0                                │
-╰────────────────────────────────────────────────────────────────────────╯
-                              │
-                              ▼
-╭─ Trạm 5: Nối Signing Input ────────────────────────────────────────────╮
-│  signingInput = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9                   │
-│                 .                                                      │
-│                 eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw    │
-│                 ImlhdCI6MTUxNjIzOTAyMn0                                │
-╰────────────────────────────────────────────────────────────────────────╯
-                              │
-                              ▼
-╭─ Trạm 6: Ký HMAC-SHA256 + encode ──────────────────────────────────────╮
-│  signature     = HMAC-SHA256("your-256-bit-secret", signingInput)      │
-│                = <32 bytes raw>                                        │
-│  b64(signature)= SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c           │
-╰────────────────────────────────────────────────────────────────────────╯
-                              │
-                              ▼
-╭─ Trạm 7: Ghép chuỗi cuối ──────────────────────────────────────────────╮
-│  token = signingInput + "." + b64(signature)                           │
-│                                                                        │
-│        = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9                          │
-│          .eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw          │
-│            ImlhdCI6MTUxNjIzOTAyMn0                                     │
-│          .SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c                  │
-╰────────────────────────────────────────────────────────────────────────╯
+**Trạm 2-3: Serialize JSON**
+
+```text
+header_json  = {"alg":"HS256","typ":"JWT"}
+payload_json = {"sub":"1234567890","name":"John Doe","iat":1516239022}
+```
+
+**Trạm 4: Base64URL encode**
+
+```text
+b64(header)  = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+b64(payload) = eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw
+               ImlhdCI6MTUxNjIzOTAyMn0
+```
+
+**Trạm 5: Nối Signing Input**
+
+```text
+signingInput = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+               .
+               eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw
+               ImlhdCI6MTUxNjIzOTAyMn0
+```
+
+**Trạm 6: Ký HMAC-SHA256 + encode**
+
+```text
+signature     = HMAC-SHA256("your-256-bit-secret", signingInput)
+              = <32 bytes raw>
+b64(signature)= SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+```
+
+**Trạm 7: Ghép chuỗi cuối**
+
+```text
+token = signingInput + "." + b64(signature)
+
+      = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+        .eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiw
+          ImlhdCI6MTUxNjIzOTAyMn0
+        .SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
 ```
 
 Token này chính là ví dụ mẫu trên jwt.io — bạn có thể paste lên đó để verify.

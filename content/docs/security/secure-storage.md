@@ -47,20 +47,9 @@ Nhắc lại quy luật từ XSS/CSRF (bài trước):
 
 ## 2. Ba trục đánh giá một nơi lưu
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  TRỤC 1 — XSS ĐỌC ĐƯỢC KHÔNG?                                                │
-│     JS có API đọc giá trị token không? Có → XSS một lần là trộm sạch.        │
-│                                                                               │
-│  TRỤC 2 — TRÌNH DUYỆT TỰ GỬI KHÔNG? (→ CSRF)                                 │
-│     credential gửi tự động kèm request cross-site không? Có → cần chống CSRF.│
-│                                                                               │
-│  TRỤC 3 — TỒN TẠI QUA RELOAD / TAB MỚI KHÔNG? (persistence ↔ UX)            │
-│     reload/đóng-mở tab có giữ được không? Giữ = tiện nhưng phơi lâu hơn.      │
-│        memory: mất khi reload (an toàn hơn, kém tiện)                         │
-│        storage/cookie: giữ (tiện hơn, phơi lâu hơn)                          │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+- **Đọc:** JavaScript có truy cập trực tiếp giá trị không?
+- **Gửi:** trình duyệt có tự đính kèm credential không? Nếu có, thiết kế CSRF protection.
+- **Vòng đời:** dữ liệu còn hay mất sau reload, đóng tab hoặc logout?
 
 ```
 Đánh đổi cốt lõi giữa TRỤC 1 và TRỤC 3:
@@ -75,20 +64,13 @@ Nhắc lại quy luật từ XSS/CSRF (bài trước):
 
 ## 3. Mổ từng nơi lưu trên web
 
-```
-┌────────────────────┬──────────┬────────────┬────────────┬──────────────────────┐
-│ Nơi lưu             │ XSS đọc  │ Tự gửi/CSRF│ Persistent │ Đánh giá             │
-├────────────────────┼──────────┼────────────┼────────────┼──────────────────────┤
-│ localStorage        │ CÓ ⚠️     │ không      │ vĩnh viễn  │ TRÁNH cho token      │
-│ sessionStorage      │ CÓ ⚠️     │ không      │ theo tab   │ TRÁNH cho token      │
-│ Biến memory (JS)    │ khó*     │ không      │ mất/reload │ TỐT cho access       │
-│ Cookie (thường)     │ CÓ ⚠️     │ CÓ ⚠️       │ theo maxAge│ TỆ NHẤT (cả 2 rủi ro)│
-│ Cookie httpOnly     │ KHÔNG ✅  │ CÓ         │ theo maxAge│ TỐT cho refresh+CSRF │
-│ IndexedDB           │ CÓ ⚠️     │ không      │ vĩnh viễn  │ như localStorage→tránh│
-└────────────────────┴──────────┴────────────┴────────────┴──────────────────────┘
-   *memory: XSS không "đọc bừa" được như storage, nhưng script cùng context vẫn có thể
-    hook fetch / chặn lúc token dùng → coi là "khó hơn", không phải "miễn nhiễm".
-```
+| Nơi lưu | JavaScript có đọc được? | Trình duyệt tự gửi? | Tồn tại sau reload? |
+| --- | --- | --- | --- |
+| `localStorage` | Có | Không | Có |
+| `sessionStorage` | Có | Không | Có trong tab |
+| Biến JavaScript | Có thể bị truy cập hoặc sử dụng khi có XSS | Không | Không |
+| Cookie `HttpOnly` | Không đọc trực tiếp bằng JavaScript | Có, tùy phạm vi và cookie policy | Theo tuổi thọ cookie |
+| Session store phía BFF | Không đọc token trực tiếp từ browser | Browser chỉ gửi cookie phiên | Theo phiên server |
 
 ### localStorage / sessionStorage — vì sao tránh
 
@@ -126,24 +108,11 @@ Nhắc lại quy luật từ XSS/CSRF (bài trước):
 
 ## 4. Mô hình khuyến nghị: access-memory + refresh-cookie
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│                   MÔ HÌNH PHỔ BIẾN & CÂN BẰNG NHẤT                         │
-├───────────────────────────────────────────────────────────────────────────┤
-│  ACCESS TOKEN  → biến MEMORY, gửi qua  Authorization: Bearer <access>      │
-│     • không CSRF (header không tự gửi cross-site)                          │
-│     • XSS khó quét; nếu lộ cũng chỉ là token 5–15' → thiệt hại giới hạn     │
-│     • mất khi reload → silent refresh lấy lại (§5)                         │
-│                                                                             │
-│  REFRESH TOKEN → cookie HttpOnly + Secure + SameSite=Strict, Path=/token   │
-│     • XSS KHÔNG đọc được token sống-lâu (che mặt nguy hiểm nhất)           │
-│     • chỉ gửi tới /token → bề mặt hẹp                                      │
-│     • SameSite chống CSRF cho endpoint refresh                            │
-│                                                                             │
-│  + CSP nghiêm & escape output (diệt XSS bảo vệ access ở memory)            │
-│  + refresh rotation + reuse detection (giảm thiệt hại nếu refresh lỡ lộ)   │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Phần | Thiết kế SPA trực tiếp minh họa |
+| --- | --- |
+| Access token | Giữ trong memory và gửi qua Bearer header |
+| Credential làm mới | Nếu issuer/ứng dụng dùng cookie thì đặt `HttpOnly`, `Secure`, `SameSite` và chống CSRF |
+| Sau reload | Khôi phục bằng cơ chế refresh đã thiết kế; nếu hết phiên thì yêu cầu đăng nhập |
 
 ```
 Vì sao phân bổ thế này TỐI ƯU:
@@ -198,17 +167,15 @@ valid -> login: Không
 
 Mức an toàn cao hơn: **Backend-for-Frontend (BFF)** giữ token **hoàn toàn ở server**, trình duyệt chỉ có cookie phiên thường.
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  KHÔNG BFF (token ở client):                                              │
-│     trình duyệt giữ access/refresh → JS chạm token → XSS có cửa            │
-│                                                                             │
-│  CÓ BFF (token ở server):                                                  │
-│     trình duyệt ──cookie phiên(httpOnly)──▶ BFF ──giữ access/refresh──▶ API│
-│     • JWT KHÔNG BAO GIỜ tới trình duyệt → XSS không có token để trộm        │
-│     • trình duyệt chỉ có cookie phiên đối với BFF (httpOnly)               │
-│     • BFF đổi cookie→token khi gọi API thay client                         │
-└───────────────────────────────────────────────────────────────────────────┘
+```d2 title="Trong BFF, OAuth token không cần đi vào trình duyệt"
+direction: right
+browser: Browser
+bff: BFF
+sessions: Session store {shape: cylinder}
+api: Resource API
+browser -> bff: Gửi cookie chứa session ID
+bff -> sessions: Tra access và refresh token
+bff -> api: Gửi access token tới API đích
 ```
 
 ```
@@ -229,17 +196,11 @@ Mức an toàn cao hơn: **Backend-for-Frontend (BFF)** giữ token **hoàn toà
 
 Mobile/native không có "XSS trình duyệt" nhưng có rủi ro riêng (thiết bị bị root/jailbreak, app khác đọc storage, backup lộ token).
 
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│  iOS:      Keychain Services (mã hóa, tách theo app, hỗ trợ Secure Enclave)│
-│  Android:  Keystore + EncryptedSharedPreferences (khóa trong TEE/StrongBox)│
-│                                                                            │
-│  TRÁNH trên mobile:                                                        │
-│     ✗ SharedPreferences/UserDefaults THƯỜNG (plaintext) → app/backup đọc   │
-│     ✗ file plaintext trong sandbox app                                     │
-│     ✗ log token ra logcat/console                                         │
-└──────────────────────────────────────────────────────────────────────────┘
-```
+| Nền tảng | Lưu credential lâu hơn phiên process |
+| --- | --- |
+| iOS | Keychain; đặt thuộc tính truy cập theo threat model |
+| Android | Dùng cơ chế lưu trữ hỗ trợ khóa trong Android Keystore |
+| Không nên dùng | Preferences hoặc file không có bảo vệ thích hợp cho credential |
 
 ```
 Nguyên tắc mobile:
@@ -257,22 +218,19 @@ Nguyên tắc mobile:
 
 ## 8. Cây quyết định chọn nơi lưu
 
-```
-Bạn đang xây gì?
-│
-├─ WEB APP (SPA / SSR)
-│   ├─ nhạy cảm cao (tài chính/y tế) & chịu được thêm hạ tầng?
-│   │     → BFF: token ở server, trình duyệt chỉ có cookie phiên httpOnly ✅
-│   └─ tiêu chuẩn:
-│         access  → MEMORY + Authorization header ✅
-│         refresh → cookie HttpOnly+Secure+SameSite, Path=/token ✅
-│         + CSP/escape (XSS) + rotation/reuse (giảm thiệt hại)
-│         ✗ KHÔNG localStorage/sessionStorage/IndexedDB cho token
-│
-└─ MOBILE / NATIVE
-      refresh → Keychain (iOS) / Keystore+EncryptedSharedPrefs (Android) ✅
-      access  → memory trong app ✅
-      ✗ KHÔNG SharedPreferences/UserDefaults thường; ✗ không log token
+```d2 title="Chọn nơi lưu theo loại client và ranh giới tin cậy"
+direction: down
+client: Client là gì? {shape: diamond}
+web: Web có backend cùng origin? {shape: diamond}
+native: Native — credential dài hạn ở secure storage
+bff: BFF giữ token; cookie chỉ mang session ID
+spa: SPA trực tiếp — access ngắn hạn trong memory
+refresh: Thiết kế refresh theo IdP và bảo vệ CSRF nếu dùng cookie
+client -> native: Mobile/native
+client -> web: Web
+web -> bff: Có
+web -> spa: Không
+spa -> refresh
 ```
 
 | Bối cảnh | Access token | Refresh token |
@@ -339,27 +297,13 @@ res.json({ accessToken });
 
 Đặt cookie refresh đúng cờ mới chỉ là một nửa — *phạm vi* (scope) của cookie quyết định nó bị gửi tới đâu và ai chèn được nó. Hiểu rõ từng thuộc tính tránh được những lỗ tinh vi.
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  Domain   — cookie gửi tới host nào                                        │
-│     KHÔNG đặt Domain → "host-only": chỉ gửi tới ĐÚNG host đặt nó (an toàn) │
-│     đặt Domain=.example.com → gửi tới MỌI subdomain (api., blog., ...)      │
-│        ⚠ rủi ro: một subdomain bị chiếm/kém an toàn (vd trang blog cũ)      │
-│          có thể đọc/ghi cookie → lan sang phiên chính → nên TRÁNH mở rộng   │
-│                                                                             │
-│  Path     — cookie gửi cho đường dẫn nào                                   │
-│     Path=/token → chỉ đính kèm khi gọi /token (endpoint refresh)           │
-│        → refresh KHÔNG bị gửi kèm mọi API call → giảm bề mặt rò             │
-│                                                                             │
-│  SameSite — gửi kèm request cross-site không                               │
-│     Strict → KHÔNG gửi với mọi điều hướng từ site khác (chống CSRF mạnh     │
-│              nhất; nhược: bấm link từ email vào app sẽ thấy như chưa login) │
-│     Lax    → gửi với điều hướng top-level GET (cân bằng UX/bảo mật; mặc     │
-│              định của nhiều trình duyệt) → vẫn chặn POST cross-site         │
-│     None   → gửi mọi nơi (BẮT BUỘC kèm Secure) → chỉ khi thật sự cần       │
-│              cross-site; mở cửa CSRF nên cần anti-CSRF token                │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Thuộc tính | Tác động |
+| --- | --- |
+| `Domain` | Bỏ thuộc tính để cookie host-only; đặt Domain mở rộng phạm vi tới subdomain phù hợp |
+| `Path` | Giới hạn URL gửi cookie; không phải ranh giới bảo mật giữa ứng dụng cùng origin |
+| `SameSite` | Ảnh hưởng gửi cookie trong ngữ cảnh cross-site; không thay thế toàn bộ CSRF protection |
+| `__Host-` | Yêu cầu Secure, Path=/ và không có Domain |
+| `Secure` / `HttpOnly` | Hạn chế đường truyền và ngăn JavaScript đọc trực tiếp giá trị |
 
 ```
 TIỀN TỐ COOKIE (browser ép ràng buộc, chống chèn cookie):
@@ -448,26 +392,10 @@ LAN TRUYỀN LOGOUT XUỐNG SERVER (mọi thiết bị):
 
 ## 13. Tóm tắt — Cheat sheet
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│  KHÔNG có "két sắt" trong trình duyệt → PHÂN BỔ đúng token vào đúng nơi    │
-│                                                                            │
-│  QUY LUẬT BẤT BIẾN:                                                       │
-│    nơi nào JS ĐỌC được   → XSS trộm được  (localStorage/sessionStorage/    │
-│                                            IndexedDB/cookie-thường = TRÁNH)│
-│    thứ trình duyệt TỰ GỬI → CSRF lợi dụng (cookie → cần SameSite)          │
-│                                                                            │
-│  3 TRỤC: (1) XSS đọc?  (2) tự gửi/CSRF?  (3) sống qua reload? (UX↔phơi)    │
-│                                                                            │
-│  MÔ HÌNH MẶC ĐỊNH AN TOÀN (web):                                          │
-│    access  → MEMORY + Authorization header (mất khi reload = OK)          │
-│    refresh → cookie HttpOnly+Secure+SameSite+Path=/token                   │
-│    + CSP/escape (XSS) + rotation/reuse (giảm thiệt hại) + TLS              │
-│                                                                            │
-│  CAO CẤP HƠN: BFF → token KHÔNG chạm trình duyệt (an toàn nhất với XSS)    │
-│  MOBILE: refresh→Keychain/Keystore ; access→memory ; KHÔNG prefs thường    │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+- **Web có BFF:** cookie session opaque; token OAuth ở server.
+- **SPA trực tiếp:** cân nhắc access trong memory và refresh theo mô hình IdP; không để token dài hạn trong kho JavaScript đọc được.
+- **Native:** dùng secure storage của hệ điều hành.
+- **Mọi mô hình:** chống XSS, CSRF nếu dùng cookie và giới hạn vòng đời credential.
 
 **3 nguyên tắc xương sống:**
 

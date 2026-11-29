@@ -24,17 +24,10 @@ description: "So sánh xác thực stateful (session-cookie) và stateless (JWT)
 
 "Session hay JWT?" thực ra là câu hỏi **trạng thái phiên nằm ở đâu**:
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  STATEFUL (session):  SERVER NHỚ ai đang đăng nhập.                       │
-│     client chỉ cầm một CON TRỎ (session_id) — bản thân nó vô nghĩa.       │
-│     "ai là user 7f3a?" → server phải TRA store mới biết.                  │
-│                                                                           │
-│  STATELESS (JWT):     TOKEN TỰ KHAI nó là ai.                             │
-│     client cầm cả DỮ LIỆU (claims đã ký) — đọc thẳng ra là biết.          │
-│     "ai là token này?" → verify chữ ký rồi đọc claim, KHÔNG tra store.    │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Mô hình | Client giữ gì? | Mỗi request cần gì? |
+| --- | --- | --- |
+| Session stateful | ID phiên opaque | Tra trạng thái phiên ở server |
+| Access JWT xác minh offline | Claims đã ký | Verify chữ ký và kiểm claims theo policy |
 
 > [!IMPORTANT]
 > Đây không phải "cái nào tốt hơn" mà là "đặt gánh nặng trạng thái ở đâu". Session đặt ở **server** (dễ thu hồi, nhưng phải có store và tra mỗi request). JWT đặt ở **token** (verify cục bộ nhanh, scale dễ, nhưng khó thu hồi tức thì). Mọi khác biệt khác chảy ra từ lựa chọn này. Liên hệ tổng quan ở [Tổng quan về JWT](/fundamentals/jwt-overview/).
@@ -56,12 +49,15 @@ MỖI REQUEST:
    6. biết user → xử lý request
 ```
 
-```
-   ┌────────┐  sid=7f3a (cookie)  ┌────────┐  GET 7f3a  ┌──────────────┐
-   │ browser│ ──────────────────▶ │ server │ ─────────▶ │ session store│
-   └────────┘                     └────────┘            │ 7f3a→{u:42}  │
-                                       ▲                └──────────────┘
-                                       └── biết user 42, role admin
+```d2 title="Session ID trỏ tới trạng thái phiên trên server"
+shape: sequence_diagram
+browser: Trình duyệt
+api: Backend
+store: Session store
+browser -> api: "Request có cookie sid=7f3a"
+api -> store: "Tra phiên 7f3a"
+store -> api: "Phiên còn hiệu lực; user 42" {style.stroke-dash: 4}
+api -> browser: "Xử lý sau khi kiểm quyền" {style.stroke-dash: 4}
 ```
 
 ```
@@ -91,11 +87,14 @@ MỖI REQUEST:
    6. chữ ký hợp lệ → đọc claim → biết user 42, role admin. KHÔNG tra store.
 ```
 
-```
-   ┌────────┐  Bearer eyJ... (claims đã ký)  ┌────────┐
-   │ client │ ─────────────────────────────▶ │ server │ ──✓ verify cục bộ
-   └────────┘                                └────────┘    → biết user NGAY
-                                                  (không có store để tra)
+```d2 title="API xác minh access JWT mà không tra session"
+shape: sequence_diagram
+client: Client
+api: Resource API
+client -> api: "Request có Bearer access token"
+api."Kiểm chữ ký, issuer, audience và thời hạn"
+api."Kiểm quyền theo thao tác"
+api -> client: "Trả kết quả nếu được phép" {style.stroke-dash: 4}
 ```
 
 ```
@@ -112,20 +111,12 @@ MỖI REQUEST:
 
 ## 4. Trục đánh đổi trung tâm: trạng thái nằm ở đâu
 
-```
-                 SERVER GIỮ TRẠNG THÁI          TOKEN GIỮ TRẠNG THÁI
-                 (session, stateful)            (JWT, stateless)
-   ┌───────────────────────────────────┬───────────────────────────────────┐
-   │ thu hồi tức thì    ✓ xoá 1 dòng   │ ✗ token sống tới exp              │
-   │ chi phí mỗi request ✗ tra store   │ ✓ verify cục bộ                   │
-   │ scale ngang        ✗ cần store    │ ✓ chỉ cần chia sẻ khoá            │
-   │                       chia sẻ     │                                   │
-   │ bộ nhớ             ✗ tỉ lệ #user  │ ✓ ~0 (không lưu)                  │
-   │ kích thước/request ✓ id nhỏ (~40B)│ ✗ token to (200B–1.5KB)           │
-   │ federation/SSO     ✗ khó          │ ✓ token tự verify ở mọi bên       │
-   └───────────────────────────────────┴───────────────────────────────────┘
-   → KHÔNG có bên thắng tuyệt đối: mỗi ✓ của bên này là ✗ của bên kia.
-```
+| Đánh đổi | Session tại server | JWT xác minh offline |
+| --- | --- | --- |
+| Thu hồi | Vô hiệu bản ghi phiên tại store | Không biết việc thu hồi nếu không tra trạng thái |
+| Tải mỗi request | Tra store hoặc cache phiên | Kiểm chữ ký và claims cục bộ |
+| Scale nhiều instance | Chia sẻ store hoặc dùng cơ chế định tuyến phù hợp | Cấu hình khóa và policy nhất quán ở các verifier |
+| Đổi quyền | Có thể tra quyền hiện tại khi dùng phiên | Claim đã cấp không đổi; kiểm thêm nếu quyền phải cập nhật ngay |
 
 > [!TIP]
 > Cách nhớ: **session đổi "tra store mỗi request" lấy "thu hồi tức thì"; JWT đổi "thu hồi tức thì" lấy "verify cục bộ + scale".** Câu hỏi đúng không phải "cái nào tốt" mà "ứng dụng của tôi cần thu-hồi-tức-thì hơn hay cần scale-không-store hơn?".
@@ -144,14 +135,7 @@ JWT: mỗi request = 1 lần VERIFY CHỮ KÝ cục bộ
    @ 50.000 req/s → 0 lượt tra store → mỗi node tự verify, store không là nút cổ chai.
 ```
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  KHÁC BIỆT BẢN CHẤT:                                                        │
-│     session → chi phí mỗi request là I/O MẠNG tới store (chậm, có thể nghẽn)│
-│     JWT      → chi phí mỗi request là PHÉP TOÁN CPU cục bộ (rất nhanh)      │
-│  → ở tải cao, session store dễ thành điểm nghẽn; JWT phân tán tải ra node.  │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+Tra session ở store từ xa có chi phí I/O; JWT xác minh offline chủ yếu dùng CPU. Chi phí thực tùy vị trí store, cache, thuật toán và tải — đo cả độ trễ và throughput trước khi chọn.
 
 ```
 BỘ NHỚ STORE (session):
@@ -219,13 +203,7 @@ JWT — thu hồi = khó:
       • TTL access NGẮN → cửa sổ thiệt hại hẹp (cách thực dụng nhất)
 ```
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│  NGHỊCH LÝ: muốn JWT "thu hồi được" → thêm denylist tra store mỗi request  │
-│  → khi đó bạn lại trả cái giá I/O của session, MẤT ưu thế stateless.       │
-│  → nếu thu-hồi-tức-thì là yêu cầu CỨNG cho hệ đơn giản: dùng session.      │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+Khi dùng denylist từ xa ở mọi request, JWT lại phụ thuộc I/O và độ sẵn sàng của store. Nếu thu hồi tức thì là yêu cầu chính, so sánh phương án này với session store trước khi triển khai.
 
 > [!WARNING]
 > Đừng quảng cáo "logout" cho JWT thuần mà không có cơ chế thu hồi — đó là ảo giác bảo mật. Nếu cần đăng xuất thật/khoá tài khoản tức thì, hãy dùng TTL ngắn + refresh rotation hoặc denylist. Chi tiết ở [Revocation & Logout](/lifecycle/revocation-and-logout/) và [Blacklist vs Whitelist](/lifecycle/blacklist-whitelist/).
@@ -290,13 +268,7 @@ REFRESH TOKEN = opaque, CÓ trạng thái (stateful)
    • rotation + reuse detection → phát hiện token bị trộm.
 ```
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│  Ý TƯỞNG: đặt phần TẦN SUẤT CAO (mỗi request) lên JWT stateless (nhanh),   │
-│  đặt phần CẦN THU HỒI (refresh) lên token có trạng thái (revoke được).     │
-│  → verify cục bộ cho 99% lưu lượng, vẫn giữ được khả năng đăng xuất thật.  │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+Mô hình lai tách hai nhịp: API xác minh access token ngắn hạn cục bộ, còn issuer tra trạng thái phiên khi client xin access token mới. Thu hồi refresh token chặn lần gia hạn tiếp theo, không xóa hiệu lực access token đã cấp.
 
 > [!IMPORTANT]
 > Mô hình lai này là chuẩn de-facto cho ứng dụng hiện đại. Nó cho thấy "session vs JWT" không phải lựa chọn loại trừ — bạn có thể đặt mỗi loại token vào đúng chỗ điểm mạnh của nó. Chi tiết ở [Access vs Refresh — Deep Dive](/lifecycle/access-token-vs-refresh-token/).
@@ -319,24 +291,9 @@ REFRESH TOKEN = opaque, CÓ trạng thái (stateful)
 
 ## 12. Tóm tắt — Cheat sheet
 
-```
-┌─────────────────────────── SESSION vs TOKEN ─────────────────────────────┐
-│                                                                          │
-│  CÂU HỎI GỐC: trạng thái phiên nằm Ở ĐÂU?                                │
-│     SESSION → ở SERVER (store)   · JWT → trong TOKEN                     │
-│                                                                          │
-│  SESSION (stateful):                                                     │
-│     ✓ thu hồi tức thì (xoá 1 dòng) · ✗ tra store mỗi request · cần store │
-│  JWT (stateless):                                                        │
-│     ✓ verify cục bộ, scale, federation · ✗ khó thu hồi · token to        │
-│                                                                          │
-│  CHI PHÍ/REQUEST: session = I/O store · JWT = CPU verify cục bộ          │
-│                                                                          │
-│  CHỌN: cần revoke tức thì + hệ đơn giản → SESSION                        │
-│        đa instance / microservices / SSO  → JWT                          │
-│        cả hai → LAI: access=JWT (ngắn) + refresh=opaque (revoke được)    │
-└──────────────────────────────────────────────────────────────────────────┘
-```
+- **Session:** trạng thái ở server; tra theo ID, có thể vô hiệu tại store.
+- **Access JWT:** xác minh cục bộ nếu phù hợp; token cũ có thể còn hiệu lực đến `exp`.
+- **Mô hình lai:** access JWT ngắn hạn kết hợp refresh token có trạng thái.
 
 ```
 3 NGUYÊN TẮC GHIM:

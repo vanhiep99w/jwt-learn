@@ -32,13 +32,11 @@ description: "Chiến lược test chi tiết cho luồng xác thực JWT: kim t
 
 Test auth flow không chỉ là "đăng nhập thành công thì trả token". Phần lớn giá trị nằm ở **negative test** — đảm bảo token sai, hết hạn, giả mạo, hoặc đã thu hồi đều **bị từ chối**. Một hệ auth có 100% test "happy path" pass vẫn có thể dính `alg:none` hoặc lặng lẽ chấp nhận token hết hạn.
 
-```diagram
-   Test "happy path" trả lời:   "Người dùng ĐÚNG có vào được không?"
-   Negative test trả lời:        "Người dùng SAI có bị CHẶN không?"   ← quan trọng hơn
-
-   Bug happy path  → người dùng kêu ngay → phát hiện nhanh
-   Bug negative    → IM LẶNG → đến khi bị khai thác mới biết
-```
+| Nhóm test | Câu hỏi |
+| --- | --- |
+| Happy path | Người dùng hợp lệ có hoàn tất được đăng nhập và gọi API không? |
+| Negative | API có từ chối khi token, quyền hoặc trạng thái phiên không đạt policy? |
+| Vận hành | Cache khóa, xoay khóa và refresh còn hoạt động dưới sự cố được mô phỏng? |
 
 > [!IMPORTANT]
 > Với auth, **negative test quan trọng hơn positive test**. Một bug làm login thất bại bị phát hiện ngay (người dùng phàn nàn). Một bug làm hệ thống *chấp nhận token không hợp lệ* thì im lặng cho đến khi bị khai thác. Mọi cổng trong [pipeline verify 7 cổng](/internals/token-validation-flow/) phải có ít nhất một test chứng minh "token sai cổng này → 401".
@@ -170,20 +168,13 @@ describe('verifyToken — happy path', () => {
 
 Đây là phần cốt lõi. Mỗi case dưới đây phải có một test chứng minh hệ thống **từ chối**.
 
-```diagram
-□ alg:none           — header {"alg":"none"}, không chữ ký           → PHẢI 401
-□ Algorithm confusion — token RS256 ký lại bằng HS256 với public key  → PHẢI 401
-□ Sửa chữ ký/payload  — đổi 1 ký tự, giữ phần còn lại                → PHẢI 401
-□ Hết hạn             — exp ở quá khứ                                → PHẢI 401
-□ Chưa hiệu lực       — nbf ở tương lai                              → PHẢI 401
-□ Sai issuer          — iss = "https://evil.test"                    → PHẢI 401
-□ Sai audience        — aud = "service-khác"                         → PHẢI 401
-□ Thiếu exp           — token không có exp                           → PHẢI 401 (không coi vĩnh viễn)
-□ Token rỗng/méo      — "", "abc", thiếu/thừa phần                   → PHẢI 401 (không crash)
-□ Token đã revoke     — jti trong denylist / trước tokensValidAfter  → PHẢI 401
-□ Replay refresh      — dùng lại refresh đã rotate                   → PHẢI 401 + thu hồi family
-□ kid lạ              — kid không có trong JWKS                       → PHẢI 401 (không crash)
-```
+| Kiểm soát | Kỳ vọng |
+| --- | --- |
+| Thuật toán, chữ ký và định dạng | Từ chối token không ký, thuật toán ngoài policy, chữ ký hoặc cấu trúc không hợp lệ |
+| Claims bắt buộc | Từ chối khi thiếu `exp`, sai issuer/audience, hết hạn hoặc chưa tới `nbf` |
+| Trạng thái thu hồi | Từ chối access token đã thu hồi và refresh token không còn hiệu lực |
+| Chọn khóa | Từ chối `kid` không tồn tại trong bộ khóa tin cậy; không làm dịch vụ lỗi |
+| Phân quyền | Từ chối thao tác nếu access token hợp lệ nhưng thiếu scope |
 
 ### 6.1 alg:none
 
@@ -312,12 +303,10 @@ Nếu thư viện verify đọc giờ qua nguồn riêng (không phải <code>Da
 
 ### 7.2 Khóa test — đừng dùng khóa production
 
-```diagram
-□ Mỗi suite tự sinh keypair (generateKeyPair) — KHÔNG dùng khóa prod/staging
-□ Không commit private key thật vào fixtures (gitleaks bắt được)
-□ Test "kid lạ": token với kid không có trong JWKS → 401, KHÔNG crash
-□ Test cả HS256 (nếu hỗ trợ) lẫn RS256 nếu hệ thống dùng cả hai trong migration
-```
+- [ ] Mỗi suite tự sinh keypair (generateKeyPair) — KHÔNG dùng khóa prod/staging
+- [ ] Không commit private key thật vào fixtures (gitleaks bắt được)
+- [ ] Test "kid lạ": token với kid không có trong JWKS → 401, KHÔNG crash
+- [ ] Test cả HS256 (nếu hỗ trợ) lẫn RS256 nếu hệ thống dùng cả hai trong migration
 
 ---
 
@@ -391,18 +380,11 @@ describe('GET /orders (route bảo vệ)', () => {
 
 Refresh token rotation + reuse detection là phần dễ sai nhất. Test ba kịch bản:
 
-```diagram
-KỊCH BẢN 1 — rotation bình thường:
-  refresh(R1) → access mới + R2 ; R1 bị vô hiệu
-  ✓ assert: dùng lại R1 → 401
-
-KỊCH BẢN 2 — reuse detection (nghi trộm):
-  refresh(R1) → R2 ; rồi lại refresh(R1)  ← R1 đã dùng
-  ✓ assert: 401 + TOÀN BỘ family token của session bị thu hồi + ghi cảnh báo
-
-KỊCH BẢN 3 — refresh sau logout:
-  logout() → refresh(R_current) → 401
-```
+| Tình huống | Kiểm gì? |
+| --- | --- |
+| Rotation bình thường | R1 hợp lệ cấp access mới và R2; R1 không dùng lại được |
+| Phát hiện dùng lại R1 | Token endpoint từ chối; kiểm hành vi thu hồi token family theo policy |
+| Hai refresh đồng thời | Cập nhật store nhất quán, không cấp hai token kế nhiệm độc lập |
 
 ```javascript
 it('phát hiện reuse refresh token đã rotate và thu hồi cả family', async () => {
@@ -516,35 +498,10 @@ jobs:
 
 ## 13. Checklist test auth
 
-```diagram
-POSITIVE (happy path):
-□ Login đúng credential → cấp token đủ claim (sub/exp/aud/iss/jti)
-□ Access hợp lệ → API 200 ; refresh hợp lệ → access mới ; đủ scope → cho phép
-
-NEGATIVE (bắt buộc — mỗi dòng ≥1 test):
-□ alg:none → 401
-□ algorithm confusion RS256→HS256 → 401
-□ chữ ký bị sửa / payload bị sửa → 401
-□ token hết hạn (exp quá khứ) → 401 ; chưa hiệu lực (nbf) → 401
-□ sai iss → 401 ; sai aud → 401 ; thiếu exp → 401
-□ token rỗng/méo/thiếu phần → 401 (KHÔNG crash 500)
-□ token đã revoke → 401 ; replay refresh đã rotate → 401 + thu hồi family
-□ kid lạ → 401 (không crash)
-□ token hợp lệ nhưng thiếu quyền → 403 (KHÔNG 401)
-□ body lỗi 401 không rò stack/secret/key
-
-KỸ THUẬT:
-□ giả lập thời gian (fake timer) thay vì sleep
-□ test clock skew với clockTolerance
-□ dùng keypair TEST, không phải khóa prod
-□ mock JWKS; test kid lạ + xoay khóa
-□ E2E: refresh là cookie HttpOnly+Secure; không có JWT trong localStorage
-
-CI:
-□ suite @security chạy bắt buộc, không skip
-□ chặn decode-dùng-để-authz và verify thiếu allowlist
-□ gitleaks + npm audit
-```
+- **Luồng chính:** đăng nhập, gọi API, làm mới token và đăng xuất.
+- **Negative:** chạy ma trận ở trên và xác nhận response không lộ stack, key hay token.
+- **Kỹ thuật:** dùng đồng hồ giả lập và khóa test; kiểm cache JWKS, rotation và thuộc tính cookie bằng test phù hợp.
+- **CI:** chạy bộ test auth bắt buộc; quét secret và theo dõi dependency có cảnh báo bảo mật.
 
 <Callout type="success" title="Một câu để nhớ">
 Hệ auth tốt được chứng minh bằng <b>những gì nó từ chối</b>, không phải những gì nó cho qua. Nếu suite test không có dòng nào assert "token sai → 401", bạn chưa thực sự test auth — bạn chỉ mới test rằng người dùng hợp lệ vào được.

@@ -25,14 +25,7 @@ description: "Vì sao tách access (ngắn, stateless, gọi API) khỏi refresh
 
 Đặt một token duy nhất để làm tất cả, bạn rơi vào mâu thuẫn không lối thoát:
 
-```diagram
-Muốn AN TOÀN  → TTL ngắn (lộ thì mau hết hạn)
-Muốn TIỆN     → TTL dài (đừng bắt đăng nhập lại mỗi 15')
-
-Một token: chọn ngắn HOẶC dài — không thể cả hai.
-   ngắn  → user phải login lại liên tục (tệ UX)
-   dài   → lộ một lần là nguy hiểm hàng tuần, và rất khó revoke
-```
+TTL ngắn giới hạn thời gian access token có thể bị dùng, nhưng đòi hỏi cơ chế gia hạn phù hợp để người dùng không phải đăng nhập lại sau mỗi lần hết hạn.
 
 > [!IMPORTANT]
 > Mô hình **hai token** giải mâu thuẫn này bằng cách *chia vai trò*: **access token ngắn hạn** để gọi API (lộ thì hết hạn nhanh), **refresh token dài hạn** chỉ để xin access mới (sống lâu nhưng được lưu ở server và **thu hồi tức thì** được). Mỗi token tối ưu cho đúng một việc.
@@ -41,16 +34,12 @@ Một token: chọn ngắn HOẶC dài — không thể cả hai.
 
 ## 2. Hai token, hai vai trò tách bạch
 
-```diagram
-┌─────────────── ACCESS TOKEN ────────────────┐   ┌────────── REFRESH TOKEN ───────────┐
-│ Mục đích: gọi API                           │   │ Mục đích: xin ACCESS mới           │
-│ Gửi tới: mọi resource server                │   │ Gửi tới: CHỈ /token của auth server│
-│ Dạng:   JWT (self-contained, verify offline)│   │ Dạng:   opaque (nên thế), lưu store│
-│ TTL:     5–15 phút                          │   │ TTL:     vài ngày–tuần             │
-│ Lưu DB?  KHÔNG (stateless)                  │   │ Lưu DB?  CÓ (hash) → revoke được   │
-│ Lộ thì:  nguy hiểm ≤ TTL (ngắn)             │   │ Lộ thì:  revoke ngay + reuse detect│
-└─────────────────────────────────────────────┘   └────────────────────────────────────┘
-```
+| Thuộc tính | Access token | Refresh token |
+| --- | --- | --- |
+| Mục đích | Gọi resource API | Xin access token mới |
+| Bên nhận | Resource API đúng audience | Token endpoint |
+| Vòng đời | Ngắn, theo rủi ro của quyền được cấp | Có thể dài hơn; quản lý theo phiên và chính sách revoke |
+| Nếu bị lộ | Có thể dùng quyền tới khi hết hạn hoặc bị thu hồi | Có thể tiếp tục tạo access token nếu không bị chặn |
 
 | Tiêu chí | Access token | Refresh token |
 |----------|--------------|---------------|
@@ -68,18 +57,9 @@ Một token: chọn ngắn HOẶC dài — không thể cả hai.
 
 ## 3. Vòng đời: access sống và chết thế nào
 
-```diagram
-cấp ──▶ [đang hiệu lực: 0 → 15']  ──exp──▶ [hết hạn] ──▶ vứt đi, dùng refresh xin cái mới
-         verify offline mỗi request
-         (kiểm chữ ký + exp/aud/iss — KHÔNG gọi DB)
-```
+Khi tới `exp` (cộng leeway nếu có), API không nhận access token. Client xin access token mới bằng refresh credential nếu phiên vẫn hợp lệ.
 
-```diagram
-Đặc tính then chốt: access token KHÔNG được tra DB mỗi request
-   → đó là cả lý do dùng JWT: verify bằng toán (chữ ký) + so sánh thời gian
-   → đánh đổi: trong khoảng còn hạn, access "không thể bị rút lại" dễ dàng
-              → nên TTL ngắn để cửa sổ rủi ro nhỏ
-```
+Xác minh offline tránh lần tra session trong đường request, nhưng không biết trạng thái thu hồi hiện tại. Nếu cần vô hiệu access token ngay, bổ sung denylist, introspection hoặc trạng thái tương đương.
 
 > [!TIP]
 > Nếu bạn thấy mình phải tra DB để verify *access token* mỗi request, thường là thiết kế sai: hoặc đưa thông tin cần thiết vào claim, hoặc chấp nhận độ trễ thu hồi = TTL ngắn. Tra DB mỗi request làm mất luôn lợi thế stateless của JWT.
@@ -105,11 +85,7 @@ revoke -> reject
 status -> reject: Không tồn tại, hết hạn hoặc đã thu hồi
 ```
 
-```diagram
-Luồng "im lặng gia hạn" (silent refresh):
-   access hết hạn → client tự gọi /token bằng refresh → nhận access mới
-   → user KHÔNG thấy gì (không phải login lại) trong suốt vòng đời refresh
-```
+Silent refresh nghĩa là client xin access token mới mà không hiện màn đăng nhập nếu phiên còn hiệu lực. Nếu refresh thất bại vì phiên hết hạn hoặc bị thu hồi, dừng retry và cho người dùng đăng nhập lại.
 
 ---
 
@@ -117,21 +93,12 @@ Luồng "im lặng gia hạn" (silent refresh):
 
 **Rotation**: mỗi lần dùng refresh để gia hạn, refresh cũ bị **vô hiệu** và cấp refresh **mới**. Refresh không bao giờ dùng được hai lần.
 
-```diagram
-KHÔNG rotation (refresh tĩnh):
-   RT cố định 7 ngày → nếu RT bị trộm, attacker dùng SUỐT 7 ngày, bạn không hề biết
+| Chính sách | Khi làm mới | Sau khi một refresh token không còn được dùng |
+| --- | --- | --- |
+| Không rotate | Cùng refresh token tiếp tục dùng đến khi phiên hết hạn hoặc bị thu hồi | Không có tín hiệu dùng lại token đã xoay |
+| Rotation | Mỗi lượt hợp lệ vô hiệu token cũ và cấp token kế nhiệm | Dùng lại token đã xoay có thể kích hoạt thu hồi token family |
 
-CÓ rotation:
-   RT1 ──dùng──▶ RT2 ──dùng──▶ RT3 ...   (mỗi cái chỉ sống tới lần dùng kế)
-   → token cũ thành vô giá trị ngay sau khi xoay
-   → mở ra REUSE DETECTION (§6): nếu RT cũ bị dùng lại = có bản sao = bị trộm
-```
-
-```diagram
-Chuỗi rotation gắn vào một "token family" (theo session):
-   family F: RT1 → RT2 → RT3 → ...
-   thu hồi family = đăng xuất toàn bộ chuỗi (mọi RT phái sinh)
-```
+RT1, RT2 và RT3 là các thế hệ của cùng một phiên. Token family cho phép issuer vô hiệu mọi token kế nhiệm liên quan thay vì chỉ hủy một token cũ.
 
 > [!IMPORTANT]
 > Rotation biến refresh token từ "bí mật tĩnh sống lâu" thành "chuỗi bí mật dùng-một-lần". Lợi ích lớn nhất không phải bản thân việc xoay, mà là nó tạo **tín hiệu phát hiện trộm**: trong hệ có rotation, một refresh token cũ *không bao giờ* được dùng lại một cách hợp lệ — nên nếu thấy nó, chắc chắn có vấn đề.
@@ -140,21 +107,9 @@ Chuỗi rotation gắn vào một "token family" (theo session):
 
 ## 6. Reuse detection — bắt token bị trộm
 
-```diagram
-Tình huống: attacker trộm RT2 (qua XSS/log/MITM). Cả nạn nhân và attacker đều có RT2.
+Nếu issuer thấy refresh credential đã xoay xuất hiện lại, nó không biết request nào là hợp lệ chỉ dựa vào credential đó. Hủy token family theo policy và yêu cầu xác thực lại.
 
-  t1  attacker dùng RT2 → server cấp RT3 cho attacker, RT2 bị vô hiệu
-  t2  nạn nhân (app thật) dùng RT2 (bản nó còn giữ) → server thấy RT2 ĐÃ bị dùng rồi!
-         → RT2 reuse = bằng chứng có 2 bản = bị trộm
-         → THU HỒI CẢ FAMILY (RT3 của attacker cũng chết)
-         → buộc đăng nhập lại (cả hai), attacker mất quyền
-```
-
-```diagram
-Quy tắc:
-   refresh token ĐÃ rotate (đã có "con") mà bị dùng lại
-      → coi là compromise → thu hồi toàn bộ token family của session đó
-```
+Dùng lại token đã xoay có thể là tín hiệu lộ token hoặc lỗi đua giữa các request. Thiết kế một lượt làm mới chung ở client và xử lý reuse nhất quán phía server.
 
 > [!WARNING]
 > Reuse detection chỉ hoạt động khi refresh **lưu ở server** và có **rotation** (cần biết token nào đã bị xoay). Đây là một lý do nữa refresh **không nên** là JWT tự-verify: JWT stateless không cho server biết "token này đã dùng rồi". Reuse detection rút thời gian attacker giữ quyền từ "tới khi refresh hết hạn" xuống "tới lần nạn nhân refresh kế tiếp".
@@ -171,11 +126,7 @@ Quy tắc:
 | Lộ nội dung | không (chỉ là id) | có (payload đọc được) |
 | Phù hợp refresh? | **CÓ** | không nên |
 
-```diagram
-Vì refresh DÙ SAO cũng phải tra store (để rotate + revoke + reuse detect),
-   lợi thế "stateless" của JWT mất hết ý nghĩa cho refresh
-   → refresh nên OPAQUE: ngẫu nhiên 256-bit, lưu HASH (SHA-256) ở DB, KHÔNG lưu plaintext
-```
+Nếu issuer phải tra store để rotation, revoke và phát hiện reuse, opaque token là lựa chọn đơn giản. Định dạng JWT không tự bỏ được trạng thái cần cho các kiểm soát này.
 
 > [!TIP]
 > Ngược lại với access token: access *nên* là JWT vì nó cần verify offline ở nhiều resource server và TTL ngắn nên không cần revoke tức thì. "JWT cho access, opaque cho refresh" là kết hợp chuẩn.
@@ -184,20 +135,17 @@ Vì refresh DÙ SAO cũng phải tra store (để rotate + revoke + reuse detect
 
 ## 8. Lưu trữ token ở client — chỗ nào an toàn
 
-```diagram
-                   XSS đọc được?   CSRF dùng nhầm?   Hợp cho
-   localStorage         CÓ ⚠️          không          (tránh — JS đọc được → trộm)
-   memory (biến JS)     khó*           không          access token (mất khi reload)
-   Cookie httpOnly      KHÔNG ✅        CÓ (cần chống)  refresh token (JS không đọc)
-   *vẫn mất nếu có XSS chạy trong cùng context
-```
+| Nơi lưu | Script có đọc giá trị? | Trình duyệt tự gửi? |
+| --- | --- | --- |
+| `localStorage` | Có; tránh lưu token | Không |
+| Memory | Có thể bị sử dụng khi có XSS | Không |
+| Cookie `HttpOnly` | Không đọc trực tiếp | Có, tùy cookie policy; phải xử lý CSRF |
+| Session store BFF | Browser không nhận OAuth token | Chỉ gửi cookie phiên |
 
-```diagram
-Khuyến nghị phổ biến (web app):
-   • access token  → giữ trong MEMORY (biến JS), gắn vào header Authorization
-   • refresh token → cookie httpOnly + Secure + SameSite (JS không đọc được)
-                     + chống CSRF (SameSite=strict/lax hoặc anti-CSRF token)
-```
+**Khuyến nghị phổ biến (web app)**
+
+- access token  → giữ trong MEMORY (biến JS), gắn vào header Authorization
+- refresh token → cookie httpOnly + Secure + SameSite (JS không đọc được) + chống CSRF (SameSite=strict/lax hoặc anti-CSRF token)
 
 > [!WARNING]
 > `localStorage` cho token là anti-pattern kinh điển: bất kỳ XSS nào cũng đọc và trộm sạch. Refresh token (sống lâu) trong `localStorage` đặc biệt nguy hiểm. Chi tiết tấn công và phòng thủ ở [XSS/CSRF & Token Theft](/security/xss-csrf-token-theft/) và [Secure Storage](/security/secure-storage/).
@@ -266,24 +214,9 @@ async function handleRefresh(presentedRT) {
 
 ## 11. Tóm tắt — Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  HAI TOKEN giải mâu thuẫn "an toàn (ngắn) vs tiện (dài)":      │
-│                                                                │
-│  ACCESS  : JWT, 5–15', gọi API, stateless, verify offline      │
-│            lộ → nguy hiểm ≤ TTL → giữ ngắn; nên ở MEMORY       │
-│                                                                │
-│  REFRESH : opaque, ngày–tuần, CHỈ gọi /token, lưu HASH ở store │
-│            revoke tức thì + ROTATION + REUSE DETECTION         │
-│            nên ở cookie httpOnly+Secure+SameSite (+chống CSRF) │
-│                                                                │
-│  ROTATION: RT1→RT2→RT3... mỗi cái dùng một lần                 │
-│  REUSE DETECT: RT đã rotate bị dùng lại → thu hồi CẢ family    │
-│                                                                │
-│  Opaque cho refresh vì dù sao cũng phải tra store              │
-│     (rotate/revoke/reuse) → "stateless" của JWT vô nghĩa ở đây │
-╰────────────────────────────────────────────────────────────────╯
-```
+- Access token dành cho API, TTL ngắn, không gửi refresh token cùng API request.
+- Refresh token dành cho token endpoint; thiết kế rotation hoặc ràng buộc bên gửi theo policy.
+- Logout chặn gia hạn phiên; kiểm riêng trạng thái của access token đã cấp nếu cần chặn ngay.
 
 **3 nguyên tắc xương sống:**
 

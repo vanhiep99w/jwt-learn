@@ -27,15 +27,11 @@ description: "Danh sách kiểm tra chi tiết trước khi đưa hệ JWT lên 
 
 Doc này là **cổng cuối** trước khi hệ JWT lên production. Khác với các checklist liệt kê suông, ở đây mỗi mục gắn **mức ưu tiên** và **cách xác minh cụ thể** (lệnh, test, hoặc cấu hình) — để review không dừng ở "đánh dấu cho có" mà thật sự chứng minh được từng điểm.
 
-```diagram
-   Mục tiêu: không có lỗ hổng "im lặng" nào lọt qua launch
-   ┌──────────────────────────────────────────────────────────────┐
-   │  P0  ┃ thiếu = HỦY release (lỗ hổng/mất an toàn cơ bản)        │
-   │  P1  ┃ thiếu = rủi ro cao, vá ngay tuần đầu                     │
-   │  P2  ┃ tăng cường, lên kế hoạch sau launch                      │
-   └──────────────────────────────────────────────────────────────┘
-   Mỗi mục: [ ] điều cần đạt   →   "Xác minh: <lệnh/test/cấu hình>"
-```
+| Mức | Khi chưa đạt |
+| --- | --- |
+| `P0` | Chặn release vì thiếu kiểm soát thiết yếu |
+| `P1` | Ưu tiên xử lý theo rủi ro và ghi rõ chủ sở hữu |
+| `P2` | Đưa vào backlog cải tiến có kế hoạch |
 
 > [!IMPORTANT]
 > Một mục **P0 chưa đạt = No-Go**, không có ngoại lệ. P0 không phải "tốt nếu có" mà là ranh giới giữa "hệ an toàn" và "hệ có lỗ hổng đã biết". Trước khi bàn P1/P2, hãy chắc **toàn bộ P0** ở [mục 2](#2-p0--chặn-release-rà-nhanh) đều xanh và **có bằng chứng**.
@@ -75,19 +71,14 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 3. Thuật toán & khóa
 
-```diagram
-[P0] Verifier có allowlist alg CỐ ĐỊNH, không đọc alg từ token
-     Xác minh: grep cấu hình verify có `algorithms: [...]`; test alg:none + confusion → 401
-[P0] Secret HS / private key RS nằm trong secret manager (KMS/Vault/SM)
-     Xác minh: grep repo không thấy key; gitleaks pass; key load từ env/secret manager runtime
-[P0] HS256: secret ≥ 256-bit ngẫu nhiên (không phải "secret"/"changeme")
-     Xác minh: kiểm độ dài & nguồn sinh; không có default secret trong code
-[P1] RS256/ES256 cho hệ phân tán nhiều verifier (verifier chỉ cần public key)
-     Xác minh: kiến trúc — verifier không giữ khóa ký
-[P1] Có quy trình xoay khóa qua kid + JWKS (overlap window)
-     Xác minh: JWKS trả >1 kid khi xoay; verifier chọn theo kid
-[P2] Lịch xoay khóa định kỳ tự động + runbook xoay khẩn cấp
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | Verifier có allowlist alg CỐ ĐỊNH, không đọc alg từ token | grep cấu hình verify có algorithms: [...]; test alg:none + confusion → 401 |
+| P0 | Secret HS / private key RS nằm trong secret manager (KMS/Vault/SM) | grep repo không thấy key; gitleaks pass; key load từ env/secret manager runtime |
+| P0 | HS256: secret ≥ 256-bit ngẫu nhiên (không phải "secret"/"changeme") | kiểm độ dài & nguồn sinh; không có default secret trong code |
+| P1 | RS256/ES256 cho hệ phân tán nhiều verifier (verifier chỉ cần public key) | kiến trúc — verifier không giữ khóa ký |
+| P1 | Có quy trình xoay khóa qua kid + JWKS (overlap window) | JWKS trả \>1 kid khi xoay; verifier chọn theo kid |
+| P2 | Lịch xoay khóa định kỳ tự động + runbook xoay khẩn cấp | — |
 
 <Callout type="error" title="P0 — sai lầm chí mạng">
 Đọc <code>alg</code> từ header rồi dùng luôn để verify (thay vì allowlist cố định) là gốc của <b>alg:none</b> và <b>algorithm confusion</b> — cho phép giả token tùy ý. Đây là lỗ hổng phổ biến và nguy hiểm nhất. Verifier phải cố định <code>algorithms: ['RS256']</code> bất kể token khai báo gì. Chi tiết: <a href="/security/algorithm-confusion/">Algorithm Confusion</a>.
@@ -100,19 +91,14 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 4. Cấp token (issuance)
 
-```diagram
-[P0] Access TTL ngắn 5-15'; refresh TTL dài hơn nhưng có hạn (vd 7-30 ngày)
-     Xác minh: decode token cấp ra, kiểm exp - iat
-[P0] Mọi token có exp; access có iat; nên có jti (truy vết/thu hồi)
-     Xác minh: decode kiểm claim bắt buộc
-[P0] Đặt iss và aud rõ ràng, đúng môi trường/đối tượng
-     Xác minh: token prod có iss=prod, aud=service đích
-[P1] Payload tối thiểu: không nhồi PII/dữ liệu nhạy cảm vào claim
-     Xác minh: decode payload, soát không có email/sđt/secret
-[P1] Refresh token rotation (mỗi lần dùng cấp refresh mới, vô hiệu cái cũ)
-     Xác minh: test rotation; dùng lại refresh cũ → 401
-[P2] Phân biệt typ (at+jwt cho access) nếu cần tránh nhầm loại token
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | Access TTL ngắn 5-15'; refresh TTL dài hơn nhưng có hạn (vd 7-30 ngày) | decode token cấp ra, kiểm exp - iat |
+| P0 | Mọi token có exp; access có iat; nên có jti (truy vết/thu hồi) | decode kiểm claim bắt buộc |
+| P0 | Đặt iss và aud rõ ràng, đúng môi trường/đối tượng | token prod có iss=prod, aud=service đích |
+| P1 | Payload tối thiểu: không nhồi PII/dữ liệu nhạy cảm vào claim | decode payload, soát không có email/sđt/secret |
+| P1 | Refresh token rotation (mỗi lần dùng cấp refresh mới, vô hiệu cái cũ) | test rotation; dùng lại refresh cũ → 401 |
+| P2 | Phân biệt typ (at+jwt cho access) nếu cần tránh nhầm loại token | — |
 
 > [!NOTE]
 > TTL access ngắn là **cơ chế thu hồi mặc định** của JWT stateless: vì không thể "xóa" token đã cấp, hạn ngắn giới hạn cửa sổ thiệt hại nếu token bị trộm. 5–15 phút là khoảng cân bằng phổ biến giữa an toàn và số lần refresh. Chi tiết vòng đời: [Access vs Refresh Token](/lifecycle/access-token-vs-refresh-token/).
@@ -121,17 +107,13 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 5. Truyền token (transport)
 
-```diagram
-[P0] HTTPS/TLS bắt buộc trên mọi đường truyền token (kể cả nội bộ service-to-service)
-     Xác minh: không có endpoint HTTP nhận token; HSTS bật
-[P0] Cookie chứa token: Secure + HttpOnly + SameSite (Lax/Strict)
-     Xác minh: kiểm Set-Cookie response có đủ 3 thuộc tính
-[P0] Access token gửi qua header Authorization: Bearer, KHÔNG qua URL/query
-     Xác minh: grep không thấy token trong query string (URL bị log → rò rỉ)
-[P1] CORS cấu hình chặt (origin allowlist), không '*' với credentials
-     Xác minh: kiểm header Access-Control-Allow-Origin không phải '*' khi gửi cookie
-[P1] CSRF: nếu dùng cookie cho auth → có chống CSRF (SameSite + token/double-submit)
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | HTTPS/TLS bắt buộc trên mọi đường truyền token (kể cả nội bộ service-to-service) | không có endpoint HTTP nhận token; HSTS bật |
+| P0 | Cookie chứa token: Secure + HttpOnly + SameSite (Lax/Strict) | kiểm Set-Cookie response có đủ 3 thuộc tính |
+| P0 | Access token gửi qua header Authorization: Bearer, KHÔNG qua URL/query | grep không thấy token trong query string (URL bị log → rò rỉ) |
+| P1 | CORS cấu hình chặt (origin allowlist), không '*' với credentials | kiểm header Access-Control-Allow-Origin không phải '*' khi gửi cookie |
+| P1 | CSRF: nếu dùng cookie cho auth → có chống CSRF (SameSite + token/double-submit) | — |
 
 <Callout type="warn">
 Đặt token vào <b>URL/query string</b> (vd <code>?token=eyJ...</code>) là rò rỉ kinh điển: URL bị ghi vào access log của server/proxy, lịch sử trình duyệt, và header <code>Referer</code> gửi sang bên thứ ba. Token luôn đi qua header <code>Authorization</code> hoặc cookie <code>HttpOnly</code>, không bao giờ qua URL.
@@ -141,13 +123,12 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 6. Lưu token (storage)
 
-```diagram
-[P0] Refresh token KHÔNG ở localStorage/sessionStorage (XSS đọc được)
-     Xác minh: E2E kiểm localStorage không chứa chuỗi JWT; refresh là cookie HttpOnly
-[P1] Access token: ưu tiên memory (biến JS), tránh lưu lâu dài ở storage XSS đọc được
-[P1] Mobile: lưu ở Keychain (iOS)/Keystore (Android), không plain storage
-[P2] Cân nhắc token binding/DPoP để token bị trộm cũng khó dùng nơi khác
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | Refresh token KHÔNG ở localStorage/sessionStorage (XSS đọc được) | E2E kiểm localStorage không chứa chuỗi JWT; refresh là cookie HttpOnly |
+| P1 | Access token: ưu tiên memory (biến JS), tránh lưu lâu dài ở storage XSS đọc được | — |
+| P1 | Mobile: lưu ở Keychain (iOS)/Keystore (Android), không plain storage | — |
+| P2 | Cân nhắc token binding/DPoP để token bị trộm cũng khó dùng nơi khác | — |
 
 | Nơi lưu | XSS đọc được? | Phù hợp |
 |---------|----------------|---------|
@@ -163,21 +144,15 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 7. Verify (xác minh)
 
-```diagram
-[P0] Verify chữ ký bằng đúng khóa + allowlist alg
-     Xác minh: test sửa payload/chữ ký → 401
-[P0] Kiểm exp (hết hạn) và nbf (chưa hiệu lực)
-     Xác minh: test token exp quá khứ → 401; nbf tương lai → 401
-[P0] Kiểm iss và aud khớp cấu hình service
-     Xác minh: test sai iss/aud → 401
-[P0] Bắt buộc claim cần thiết (exp, sub, aud) — thiếu → từ chối
-     Xác minh: test token thiếu exp → 401
-[P1] clockTolerance 30-60s cho lệch đồng hồ; KHÔNG kéo dài TTL để che skew
-     Xác minh: test token vừa hết hạn trong leeway → vẫn nhận
-[P1] JWKS có cache + xử lý kid lạ không crash (trả 401, không 500)
-     Xác minh: test kid lạ → 401; kiểm cache TTL JWKS
-[P1] Token méo/rỗng → 401, không 500 (không crash verifier)
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | Verify chữ ký bằng đúng khóa + allowlist alg | test sửa payload/chữ ký → 401 |
+| P0 | Kiểm exp (hết hạn) và nbf (chưa hiệu lực) | test token exp quá khứ → 401; nbf tương lai → 401 |
+| P0 | Kiểm iss và aud khớp cấu hình service | test sai iss/aud → 401 |
+| P0 | Bắt buộc claim cần thiết (exp, sub, aud) — thiếu → từ chối | test token thiếu exp → 401 |
+| P1 | clockTolerance 30-60s cho lệch đồng hồ; KHÔNG kéo dài TTL để che skew | test token vừa hết hạn trong leeway → vẫn nhận |
+| P1 | JWKS có cache + xử lý kid lạ không crash (trả 401, không 500) | test kid lạ → 401; kiểm cache TTL JWKS |
+| P1 | Token méo/rỗng → 401, không 500 (không crash verifier) | — |
 
 > [!NOTE]
 > Verify phải kiểm **tất cả** các cổng — bỏ một cổng là một lỗ hổng. Pipeline đầy đủ 7 cổng với code minh họa: [Luồng xác thực JWT](/internals/token-validation-flow/). Bộ test chứng minh từng cổng từ chối token sai: [Testing Auth Flow](/operations/testing-auth-flow/).
@@ -186,17 +161,13 @@ Phần sau giải thích **cách xác minh** từng nhóm.
 
 ## 8. Thu hồi & vòng đời
 
-```diagram
-[P0] Có cách thu hồi: TTL ngắn (mặc định) + cơ chế logout hiệu quả
-     Xác minh: logout → token cũ không dùng được (qua denylist hoặc hết hạn ngắn)
-[P1] Refresh reuse detection: dùng lại refresh đã rotate → thu hồi cả family
-     Xác minh: test reuse → 401 + family bị thu hồi
-[P1] "Logout all devices": tokensValidAfter / token version per user
-     Xác minh: tăng version → mọi token cũ của user bị từ chối
-[P1] Denylist (nếu cần thu hồi tức thì) lưu ở store nhanh (Redis), TTL = exp token
-     Xác minh: revoke jti → request với jti đó → 401
-[P2] Tự động thu hồi khi đổi mật khẩu / phát hiện bất thường
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | Có cách thu hồi: TTL ngắn (mặc định) + cơ chế logout hiệu quả | logout → token cũ không dùng được (qua denylist hoặc hết hạn ngắn) |
+| P1 | Refresh reuse detection: dùng lại refresh đã rotate → thu hồi cả family | test reuse → 401 + family bị thu hồi |
+| P1 | "Logout all devices": tokensValidAfter / token version per user | tăng version → mọi token cũ của user bị từ chối |
+| P1 | Denylist (nếu cần thu hồi tức thì) lưu ở store nhanh (Redis), giữ entry tới hết `exp` và leeway | revoke jti → request với jti đó → 401 |
+| P2 | Tự động thu hồi khi đổi mật khẩu / phát hiện bất thường | — |
 
 <Callout type="info">
 JWT stateless không "xóa" được token đã cấp, nên chiến lược thu hồi là kết hợp: <b>TTL ngắn</b> (cửa sổ thiệt hại nhỏ) + <b>denylist theo jti</b> cho thu hồi tức thì + <b>tokensValidAfter</b> cho "đăng xuất mọi thiết bị". Chi tiết: <a href="/lifecycle/revocation-and-logout/">Revocation & Logout</a>.
@@ -206,18 +177,14 @@ JWT stateless không "xóa" được token đã cấp, nên chiến lược thu 
 
 ## 9. Observability & ứng phó sự cố
 
-```diagram
-[P0] KHÔNG log token/secret; redact tự động ở tầng logger
-     Xác minh: grep log không có chuỗi token; cấu hình redact "authorization"/"cookie"
-[P1] Metric: jwt_verify_failures_total{reason}, refresh_reuse_detected_total
-     Xác minh: /metrics expose; dashboard có 2 biểu đồ này
-[P1] Cảnh báo: reuse>0 (critical); verify_failures tăng đột biến; alg lạ
-     Xác minh: alert rule tồn tại + đã test bắn thử
-[P1] Audit log append-only cho login/issue/sensitive_action/revoke/key_rotation
-[P1] Runbook ứng phó: token bị lộ → tokensValidAfter; khóa bị lộ → xoay khẩn cấp
-     Xác minh: runbook tồn tại + đã diễn tập
-[P2] Tracing trace_id xuyên service, gắn sub/jti (không token) vào span
-```
+| Mức | Yêu cầu | Cách xác minh |
+| --- | --- | --- |
+| P0 | KHÔNG log token/secret; redact tự động ở tầng logger | grep log không có chuỗi token; cấu hình redact "authorization"/"cookie" |
+| P1 | Metric: jwt_verify_failures_total\{reason\}, refresh_reuse_detected_total | /metrics expose; dashboard có 2 biểu đồ này |
+| P1 | Cảnh báo: reuse\>0 (critical); verify_failures tăng đột biến; alg lạ | alert rule tồn tại + đã test bắn thử |
+| P1 | Audit log append-only cho login/issue/sensitive_action/revoke/key_rotation | — |
+| P1 | Runbook ứng phó: token bị lộ → tokensValidAfter; khóa bị lộ → xoay khẩn cấp | runbook tồn tại + đã diễn tập |
+| P2 | Tracing trace_id xuyên service, gắn sub/jti (không token) vào span | — |
 
 > [!TIP]
 > Trước launch, hãy **diễn tập** ít nhất hai kịch bản: (1) một token bị lộ → chạy `tokensValidAfter` cho user đó; (2) khóa ký nghi lộ → xoay khóa khẩn cấp. Có runbook mà chưa bấm thử thì khi sự cố thật vẫn lúng túng. Chi tiết log/metric: [Observability và Audit](/operations/observability-and-audit/).
@@ -288,14 +255,13 @@ res.cookie('refresh_token', refresh, {
 
 ## 12. Diễn tập rollback & DR
 
-```diagram
-TRƯỚC LAUNCH, DIỄN TẬP:
-□ Rollback cấu hình verify (vd lỡ đổi aud) → có thể lui nhanh không cần redeploy? (feature flag)
-□ Xoay khóa khẩn cấp: thêm kid mới → ký bằng mới → gỡ kid lộ; đo thời gian thực hiện
-□ tokensValidAfter cho 1 user: kiểm mọi token cũ bị từ chối tức thì
-□ JWKS endpoint down: verifier còn cache có sống sót không? (đừng để JWKS là SPOF)
-□ Secret manager down: service khởi động lại có nạp được key không? (cache key an toàn?)
-```
+**TRƯỚC LAUNCH, DIỄN TẬP**
+
+- [ ] Rollback cấu hình verify (vd lỡ đổi aud) → có thể lui nhanh không cần redeploy? (feature flag)
+- [ ] Xoay khóa khẩn cấp: thêm kid mới → ký bằng mới → gỡ kid lộ; đo thời gian thực hiện
+- [ ] tokensValidAfter cho 1 user: kiểm mọi token cũ bị từ chối tức thì
+- [ ] JWKS endpoint down: verifier còn cache có sống sót không? (đừng để JWKS là SPOF)
+- [ ] Secret manager down: service khởi động lại có nạp được key không? (cache key an toàn?)
 
 <Callout type="warn">
 <b>JWKS endpoint và secret manager là single point of failure tiềm tàng.</b> Nếu mọi verify đều gọi JWKS realtime và endpoint đó chết → toàn hệ thống không xác thực được. Bắt buộc cache JWKS (TTL hợp lý) và kiểm thử kịch bản "JWKS/secret manager tạm thời không truy cập được" trước khi launch.

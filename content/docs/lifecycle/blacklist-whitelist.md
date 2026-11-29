@@ -25,15 +25,10 @@ description: "Hai mô hình lưu trạng thái token đối lập: denylist (m�
 
 Khi JWT stateless cần một lớp trạng thái để thu hồi (xem [Revocation & Logout](/lifecycle/revocation-and-logout/)), có đúng hai cách lưu — và chúng đối lập nhau về **giả định mặc định**:
 
-```diagram
-DENYLIST (blacklist):   "tin MỌI token hợp lệ, TRỪ những cái trong danh sách chặn"
-   verify: chữ ký OK + KHÔNG nằm trong denylist  → cho qua
-   → danh sách chứa cái BỊ THU HỒI (thiểu số)
-
-ALLOWLIST (whitelist):  "NGHI mọi token, CHỈ cho qua cái có trong danh sách cho phép"
-   verify: chữ ký OK + CÓ trong allowlist  → cho qua
-   → danh sách chứa cái CÒN HIỆU LỰC (đa số)
-```
+| Chính sách | Điều kiện qua kiểm trạng thái |
+| --- | --- |
+| Denylist | Token hợp lệ và không nằm trong danh sách thu hồi |
+| Allowlist | Token hoặc phiên vẫn xuất hiện ở store với trạng thái hoạt động |
 
 > [!IMPORTANT]
 > Khác biệt cốt lõi không phải kỹ thuật mà là **mặc định**: denylist *fail-open theo thiết kế* (không có trong list → tin), allowlist *fail-closed theo thiết kế* (không có trong list → từ chối). Chọn sai mô hình cho bài toán = hoặc tốn bộ nhớ vô lý, hoặc tạo lỗ hổng "token không bị chặn nên được tin".
@@ -42,21 +37,13 @@ ALLOWLIST (whitelist):  "NGHI mọi token, CHỈ cho qua cái có trong danh sá
 
 ## 2. Denylist (blacklist): mặc định tin, chặn ngoại lệ
 
-```diagram
-Lưu: chỉ những token (jti) BỊ THU HỒI mà CÒN hạn
-Kích thước ≈ số token bị revoke trong cửa sổ [now, now+TTL]
-   → thường NHỎ (đa số token không bị revoke; cái hết hạn tự rời list)
+Denylist chỉ phải giữ định danh token thu hồi mà verifier còn có thể chấp nhận. Dung lượng phụ thuộc tốc độ thu hồi và thời gian còn lại của mỗi token.
 
-verify:  jwtVerify(token)            // chữ ký + exp, stateless
-         if denylist.has(jti) → 401  // 1 lookup
-```
+**Hợp khi**
 
-```diagram
-Hợp khi:
-   • Số token bị thu hồi ÍT so với tổng (đa số token sống bình thường)
-   • Muốn giữ phần lớn lợi thế stateless (chỉ tra list cho ngoại lệ)
-   • TTL access ngắn → entry tự dọn nhanh → list luôn nhỏ
-```
+- Số token bị thu hồi ÍT so với tổng (đa số token sống bình thường)
+- Muốn giữ phần lớn lợi thế stateless (chỉ tra list cho ngoại lệ)
+- TTL access ngắn → entry tự dọn nhanh → list luôn nhỏ
 
 > [!NOTE]
 > Đây là mô hình phổ biến nhất cho **access token**: vì hầu hết token không bị thu hồi, denylist nhỏ và rẻ. Nó "thêm tối thiểu trạng thái" — giữ verify gần như stateless, chỉ phải nhớ một tập nhỏ các ngoại lệ.
@@ -65,21 +52,9 @@ Hợp khi:
 
 ## 3. Allowlist (whitelist): mặc định nghi, cho phép ngoại lệ
 
-```diagram
-Lưu: MỌI token CÒN HIỆU LỰC (đang được tin)
-Kích thước ≈ số token đang sống = (số phiên hoạt động × số token/phiên)
-   → có thể RẤT LỚN (mọi user đăng nhập đều có entry)
+Allowlist giữ trạng thái cho các token hoặc phiên hoạt động. Dung lượng xấp xỉ số phiên hoạt động nhân với số token cần theo dõi mỗi phiên.
 
-verify:  jwtVerify(token)               // chữ ký + exp
-         if NOT allowlist.has(jti) → 401 // không có = không tin
-```
-
-```diagram
-Nghịch lý: allowlist token gần như XÓA SẠCH ý nghĩa stateless của JWT
-   → nếu server PHẢI tra store để biết token nào còn được phép
-     thì khác gì session truyền thống (token = id trỏ vào store)?
-   → lúc này JWT chỉ còn là "session id có chữ ký", không hơn
-```
+Nếu verifier phải đọc allowlist ở mọi request, nó phụ thuộc store dù token có định dạng JWT. So sánh phương án này với opaque token hoặc session ID trước khi giữ cả hai lớp.
 
 > [!WARNING]
 > Allowlist **toàn bộ access token** thường là dấu hiệu thiết kế sai: bạn trả chi phí stateful của session mà vẫn gánh độ phức tạp của JWT. Allowlist *hợp lý* ở tầng **refresh token** — vốn đã stateful (lưu hash ở store) và số lượng nhỏ (1–vài/phiên). Nói cách khác: "refresh token = allowlist tự nhiên".
@@ -90,21 +65,7 @@ Nghịch lý: allowlist token gần như XÓA SẠCH ý nghĩa stateless của J
 
 Giả định 1 triệu user đang hoạt động, mỗi `jti` ~16 byte + overhead Redis.
 
-```diagram
-DENYLIST access (TTL 15'):
-   chỉ chứa token BỊ revoke còn hạn.
-   Giả sử 0.1% phiên bị revoke/15' → ~1.000 entry tại một thời điểm
-   1.000 × ~100 byte (key+overhead) ≈ 100 KB     → không đáng kể
-
-ALLOWLIST access (TTL 15'):
-   chứa MỌI access đang sống. 1.000.000 user × 1 access ≈ 1.000.000 entry
-   1.000.000 × ~100 byte ≈ 100 MB  (và refresh mỗi 15' → ghi liên tục)
-   → gấp ~1000 lần denylist cho cùng mục tiêu
-
-ALLOWLIST refresh (TTL 7 ngày):
-   1.000.000 phiên × 1 refresh ≈ 1.000.000 entry  → nhưng refresh DÙ SAO
-   cũng phải lưu (opaque + store) → chi phí này KHÔNG phải "thêm"
-```
+Ví dụ minh họa: 1 triệu phiên, giả định 100 byte mỗi entry. Nếu chỉ 0,1% có access token bị thu hồi còn hạn, denylist có khoảng 1.000 entry. Theo dõi tất cả phiên thì khoảng 1 triệu entry. Tính lại với store và tốc độ thu hồi thực tế.
 
 | Mô hình | Số entry điển hình (1M user) | Bộ nhớ | Ghi chú |
 |---------|------------------------------|--------|---------|
@@ -119,24 +80,9 @@ ALLOWLIST refresh (TTL 7 ngày):
 
 ## 5. Vì sao TTL entry là tất cả với denylist
 
-```diagram
-Quy tắc vàng: mỗi entry denylist TTL = exp − now (thời gian còn lại của token)
+Giữ entry denylist đến hết thời điểm verifier còn có thể chấp nhận token: `exp + leeway - now` nếu thời gian đó còn dương. Nếu verifier dùng leeway mà store gỡ entry đúng `exp`, token có thể được chấp nhận lại trong khoảng đệm.
 
-Vì sao? Token hết hạn rồi thì exp tự lo từ chối nó — KHÔNG cần nhớ trong denylist nữa.
-   → đặt EXPIRE đúng = exp−now: entry tự bốc hơi đúng lúc token hết hạn tự nhiên
-   → denylist KHÔNG bao giờ phình: |denylist| ≈ số token bị revoke CÒN hạn
-```
-
-```diagram
-SAI (không TTL entry):
-   revoke 10.000 token/ngày, mỗi entry sống mãi
-   → sau 1 năm: 3.65 triệu entry rác (toàn token đã hết hạn từ đời nào)
-   → denylist phình vô hạn, tra chậm dần, tốn RAM vô ích
-
-ĐÚNG (TTL = exp−now):
-   token TTL 15' → entry sống tối đa 15' rồi tự xóa
-   → denylist luôn chỉ chứa "token bị chặn mà CÒN hạn" → bé và ổn định
-```
+Ví dụ nếu ghi 10.000 thu hồi mỗi ngày mà không đặt TTL, sau một năm có khoảng 3,65 triệu entry, gồm nhiều token đã hết từ lâu.
 
 > [!IMPORTANT]
 > Đây là chi tiết hiện thực quan trọng nhất của denylist. Redis `SET deny:<jti> 1 EX <exp-now>` làm việc này tự động. Quên TTL = bug rò bộ nhớ kinh điển, denylist biến thành bãi rác token chết.
@@ -145,21 +91,13 @@ SAI (không TTL entry):
 
 ## 6. Chi phí độ trễ — lookup mỗi verify
 
-```diagram
-Stateless thuần:   verify = kiểm chữ ký (CPU) + exp     → ~µs, không I/O
-+ denylist/allowlist: thêm 1 lookup store (Redis GET)   → +sub-ms (mạng nội bộ)
+Verify cục bộ không cần I/O tới store. Mỗi lookup từ xa thêm độ trễ và phụ thuộc vào độ sẵn sàng của store, do đó đo dưới tải thật và xác định cách xử lý lỗi store.
 
-Đánh đổi: mỗi request gánh thêm 1 round-trip tới store
-   → store thành phụ thuộc cứng: store sập = verify sập (hoặc phải fail-open NGUY HIỂM)
-```
+**Giảm độ trễ/phụ thuộc**
 
-```diagram
-Giảm độ trễ/phụ thuộc:
-   • Cache cục bộ valid_after/version (đổi hiếm) → tránh tra mỗi request
-   • Denylist nhỏ → có thể cache/replicate gần verifier
-   • Bloom filter trước Redis: "chắc chắn KHÔNG bị chặn" → bỏ qua lookup
-     (chỉ tra Redis khi Bloom nói "có thể có") → cắt phần lớn round-trip
-```
+- Cache cục bộ valid_after/version (đổi hiếm) → tránh tra mỗi request
+- Denylist nhỏ → có thể cache/replicate gần verifier
+- Bloom filter trước Redis: "chắc chắn KHÔNG bị chặn" → bỏ qua lookup (chỉ tra Redis khi Bloom nói "có thể có") → cắt phần lớn round-trip
 
 > [!WARNING]
 > Khi denylist/allowlist nằm trên đường verify, **store trở thành single point of failure**. Phải quyết trước: store sập thì fail-closed (từ chối hết — an toàn nhưng downtime) hay fail-open (cho qua — nguy hiểm). Với access TTL ngắn + denylist, fail-open *tạm thời* đôi khi chấp nhận được (rủi ro giới hạn bởi TTL); với allowlist thì fail-open = mở toang.
@@ -170,17 +108,10 @@ Giảm độ trễ/phụ thuộc:
 
 Kết hợp tốt nhất tận dụng đúng bản chất mỗi loại token:
 
-```diagram
-ACCESS token  → DENYLIST (chỉ chặn ngoại lệ)
-   • đa số access không bị revoke → denylist nhỏ
-   • TTL ngắn → entry tự dọn → list luôn bé
-   • giữ verify gần stateless
-
-REFRESH token → ALLOWLIST (phải có trong store mới được dùng)
-   • refresh DÙ SAO cũng lưu (opaque + hash) → allowlist là "miễn phí"
-   • revoke = xóa khỏi allowlist → tức thì
-   • reuse detection dựa trên việc tra allowlist (xem Access vs Refresh §6)
-```
+| Token | Cách kiểm trạng thái |
+| --- | --- |
+| Access | TTL ngắn, thêm denylist nếu phải hủy riêng một token trước hạn |
+| Refresh | Theo dõi phiên còn hoạt động trong store để rotation và revoke |
 
 ```d2 title="Access denylist và refresh store kiểm hai việc khác nhau"
 direction: down
@@ -250,20 +181,7 @@ async function useRefresh(rawRT) {
 
 ## 9. Chọn cái nào — cây quyết định
 
-```diagram
-Token loại gì?
-├─ ACCESS (ngắn, nhiều, stateless)
-│    Cần revoke tức thì 1 token cụ thể?
-│      ├─ KHÔNG → chỉ TTL ngắn (không list gì cả) ✅ rẻ nhất
-│      └─ CÓ    → DENYLIST jti (TTL entry = exp−now) ✅
-│    Cần "logout mọi nơi"? → valid_after/version (không phải list) — xem Revocation
-│
-└─ REFRESH (dài, ít, đã stateful)
-     → ALLOWLIST tự nhiên (opaque + store + rotation) ✅
-     → revoke = xóa khỏi store; reuse detect dựa trên allowlist
-
-TRÁNH: allowlist TOÀN BỘ access token → mất stateless, đắt, vô ích
-```
+Dùng bảng dưới đây để chọn theo **phạm vi thu hồi** thay vì chọn theo tên định dạng. Với access token offline, chỉ thêm tra trạng thái khi có yêu cầu vô hiệu trước hạn.
 
 | Tình huống | Mô hình nên dùng |
 |------------|-------------------|
@@ -280,7 +198,7 @@ TRÁNH: allowlist TOÀN BỘ access token → mất stateless, đắt, vô ích
 | Anti-pattern | Hậu quả | Làm đúng |
 |--------------|---------|----------|
 | Allowlist toàn bộ access token | Mất stateless, tốn ~1000× bộ nhớ | Denylist access; allowlist chỉ refresh |
-| Denylist không TTL entry | Phình vô hạn, đầy token chết | TTL entry = exp − now |
+| Denylist không TTL entry | Phình vô hạn, đầy token chết | TTL entry = exp + leeway − now |
 | Quên rằng store là SPOF | Store sập → verify sập / fail-open nguy hiểm | Quyết fail-open/closed; cache; bloom filter |
 | Dùng denylist cho "logout mọi nơi" | Phải liệt kê mọi token | valid_after / version O(1)/user |
 | Tra store mỗi verify dù không cần | Thêm độ trễ + phụ thuộc vô ích | TTL ngắn lo phần lớn; tra chỉ khi cần |
@@ -291,28 +209,14 @@ TRÁNH: allowlist TOÀN BỘ access token → mất stateless, đắt, vô ích
 
 ## 11. Tóm tắt — Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  DENYLIST  = tin mặc định, chặn ngoại lệ (chứa cái BỊ revoke)  │
-│  ALLOWLIST = nghi mặc định, cho ngoại lệ (chứa cái CÒN sống)   │
-│                                                                │
-│  BỘ NHỚ (1M user):                                             │
-│     denylist access  ≈ số bị revoke (nhỏ, ~100KB)              │
-│     allowlist access ≈ mọi token sống (1M+, ~100MB) ✗ đắt      │
-│     allowlist refresh = miễn phí (refresh vốn đã phải lưu)     │
-│                                                                │
-│  TTL ENTRY = exp − now  → denylist KHÔNG BAO GIỜ phình         │
-│  LOOKUP mỗi verify → store thành SPOF → quyết fail-open/closed │
-│                                                                │
-│  HYBRID đúng:  ACCESS → denylist | REFRESH → allowlist         │
-│     (không phải một-chọn-một; mỗi loại token một mô hình)      │
-╰────────────────────────────────────────────────────────────────╯
-```
+- Denylist ghi ngoại lệ bị chặn; allowlist ghi những credential đang hoạt động.
+- Giữ entry denylist đến hết cửa sổ có thể chấp nhận, gồm leeway.
+- Refresh rotation cần kiểm trạng thái phía issuer; đo cả chi phí lookup và độ sẵn sàng.
 
 **3 nguyên tắc xương sống:**
 
 1. **Khác biệt là ở mặc định: denylist tin-trừ-ngoại-lệ, allowlist nghi-trừ-ngoại-lệ.** Chọn theo "đa số token ở trạng thái nào" để danh sách luôn nhỏ.
 2. **Denylist cho access (rẻ, giữ stateless), allowlist cho refresh (vốn đã stateful).** Allowlist toàn bộ access là anti-pattern: đắt và xóa luôn lợi thế JWT.
-3. **TTL entry = exp − now là bắt buộc với denylist.** Đó là điều giữ danh sách bé và ổn định thay vì phình thành bãi rác token chết.
+3. **TTL entry = exp + leeway − now là bắt buộc với denylist.** Đó là điều giữ danh sách bé và ổn định thay vì phình thành bãi rác token chết.
 
 Đọc lại chuỗi vòng đời: [Issuing Token](/lifecycle/issuing-token/) → [Access vs Refresh](/lifecycle/access-token-vs-refresh-token/) → [Expiration & Renewal](/lifecycle/expiration-and-renewal/) → [Revocation & Logout](/lifecycle/revocation-and-logout/) → Blacklist vs Whitelist.

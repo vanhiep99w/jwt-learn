@@ -24,11 +24,7 @@ description: "Mổ xẻ ba claim thời gian exp/nbf/iat ở tầng epoch giây,
 
 Vì JWT **stateless** — verifier không hỏi server "token này còn sống không?" — nên cách duy nhất để một token "chết" mà không cần tra DB là **tự nó mang hạn dùng**. Claim `exp` chính là cơ chế đó: nó biến một chuỗi ký bất biến thành thứ tự hủy theo thời gian.
 
-```diagram
-Không có exp:  token ký một lần → hợp lệ VĨNH VIỄN → lộ là thảm họa
-Có exp:        token tự hết hiệu lực sau X phút → blast radius bị chặn theo thời gian
-               → đây là "công tắc hẹn giờ" cài sẵn trong mọi token
-```
+Nếu verifier không yêu cầu `exp`, có thể không có mốc hết hiệu lực theo thời gian. Với access token, đặt và yêu cầu `exp` theo profile để giới hạn cửa sổ rủi ro.
 
 > [!IMPORTANT]
 > `exp` là tuyến phòng thủ chính của JWT trước token bị trộm. Vì revoke tức thì khó với stateless token (xem [Revocation & Logout](/lifecycle/revocation-and-logout/)), thời hạn ngắn là cách rẻ và đáng tin nhất để giới hạn thiệt hại. Hiểu đúng exp/nbf/iat và clock skew là điều kiện để hệ không vừa-không-an-toàn vừa-hay-lỗi-401.
@@ -39,22 +35,15 @@ Có exp:        token tự hết hiệu lực sau X phút → blast radius bị 
 
 Cả ba là **NumericDate** trong RFC 7519: *số giây* (không phải mili-giây) từ epoch UNIX `1970-01-01T00:00:00Z`.
 
-```diagram
-exp (Expiration Time): token KHÔNG hợp lệ TỪ thời điểm này trở đi
-nbf (Not Before):      token CHƯA hợp lệ TRƯỚC thời điểm này
-iat (Issued At):       token được cấp lúc nào
-```
+| Claim | Diễn giải |
+| --- | --- |
+| `exp` | Không chấp nhận từ thời điểm này trở đi |
+| `nbf` | Chưa chấp nhận trước mốc này, nếu có |
+| `iat` | Mốc cấp, dùng để kiểm tuổi nếu policy yêu cầu |
 
 Ví dụ cụ thể — token cấp lúc `2024-06-25 10:40:00 UTC`, hạn 15 phút:
 
-```diagram
-iat = 1719312000     → 2024-06-25 10:40:00 UTC
-nbf = 1719312000     → (thường = iat: hiệu lực ngay)
-exp = 1719312900     → 2024-06-25 10:55:00 UTC   (iat + 900)
-
-Cửa sổ hợp lệ:  [nbf, exp)  =  10:40:00  ──── 15 phút ────  10:55:00
-                            hợp lệ ✅                       hết hạn ❌
-```
+Ví dụ `iat = nbf = 1719312000` (2024-06-25 10:40 UTC) và `exp = 1719312900` (10:55 UTC). Đây là cửa sổ 900 giây. NumericDate không dùng mili-giây.
 
 > [!WARNING]
 > Bẫy **mili-giây vs giây** kinh điển: `Date.now()` trong JS trả **mili-giây**. Nếu lỡ set `exp = Date.now() + 900000` (không chia 1000), `exp` thành ~ năm 56000 → token "bất tử". Luôn: `exp = Math.floor(Date.now()/1000) + 900`. Thư viện (`jose`, `jsonwebtoken`) xử lý đúng nếu dùng API thời hạn của chúng (`setExpirationTime('15m')`).
@@ -63,22 +52,9 @@ Cửa sổ hợp lệ:  [nbf, exp)  =  10:40:00  ──── 15 phút ───
 
 ## 3. Verifier so sánh thời gian thế nào
 
-```diagram
-now = thời điểm verify (epoch giây phía verifier)
+Lấy `now` từ đồng hồ verifier. Không tính leeway, token phải thỏa `now < exp` và nếu có `nbf` thì `now >= nbf`. `iat` không thay thế hai mốc này.
 
-Kiểm tra (không leeway):
-   exp:  hợp lệ nếu  now <  exp        (đã qua exp → "token expired")
-   nbf:  hợp lệ nếu  now >= nbf        (chưa tới nbf → "token not yet valid")
-   iat:  thường chỉ tham khảo; có thể từ chối nếu iat ở TƯƠNG LAI (đồng hồ lệch/giả)
-```
-
-```diagram
-Trục thời gian (verifier):
-   ──────●───────────────●──────────────●─────────────▶ now
-        nbf            (hợp lệ)         exp
-   trước nbf → 401      trong khoảng    sau exp → 401
-   "not yet valid"      → OK            "expired"
-```
+Khi có cả `nbf` và `exp`, cửa sổ chưa tính leeway là `[nbf, exp)`: lấy đầu trái, không lấy đầu phải.
 
 > [!NOTE]
 > `exp` kiểm tra theo *biên mở* (`now < exp`): đúng giây `exp` token đã hết hạn. Trong thực tế khác biệt 1 giây hiếm khi quan trọng, nhưng cần nhất quán giữa các verifier để cùng một token không lúc-pass-lúc-fail ở hai service.
@@ -89,23 +65,14 @@ Trục thời gian (verifier):
 
 Đồng hồ của issuer và verifier **không bao giờ khớp tuyệt đối**. Nếu đồng hồ verifier nhanh hơn issuer vài giây, một token vừa cấp có thể bị coi là "chưa tới nbf" hoặc "đã quá exp" oan.
 
-```diagram
-Issuer  đồng hồ: 10:40:00  → cấp token nbf=10:40:00, exp=10:55:00
-Verifier đồng hồ: 10:40:03  (nhanh 3 giây)
-
-Token có TTL 2 giây (exp=10:40:02)?  → verifier thấy now=10:40:03 > exp → 401 OAN
-   (token thật ra vẫn còn hạn theo đồng hồ issuer)
-```
+Ví dụ token hết hạn lúc 10:40:02: một verifier chạy nhanh ba giây có thể nhìn thấy 10:40:03 ngay lúc issuer vừa cấp. Đồng bộ đồng hồ trước khi tăng leeway.
 
 **Leeway (skew tolerance)**: cho phép một khoảng dung sai nhỏ khi so sánh.
 
-```diagram
-Với leeway L:
-   exp:  hợp lệ nếu  now <  exp + L      (gia hạn "mềm" L giây sau exp)
-   nbf:  hợp lệ nếu  now >= nbf - L      (chấp nhận sớm L giây)
-
-L điển hình: 30–60 giây   (đủ phủ lệch đồng hồ máy chủ thực tế)
-```
+| Claim | Điều kiện với leeway `L` |
+| --- | --- |
+| `exp` | `now < exp + L` |
+| `nbf` | `now >= nbf - L`, nếu có claim |
 
 | Leeway | Hệ quả |
 |--------|--------|
@@ -122,23 +89,12 @@ L điển hình: 30–60 giây   (đủ phủ lệch đồng hồ máy chủ th�
 
 Hai mô hình "phiên sống bao lâu":
 
-```diagram
-ABSOLUTE (hạn cứng):
-   đăng nhập 10:00 → phiên CHẾT lúc 10:00 + max_session (vd 8h) DÙ đang hoạt động
-   → buộc đăng nhập lại theo lịch cố định (an toàn, đoán trước được)
+| Hạn phiên | Cách tính |
+| --- | --- |
+| Absolute | Từ lúc tạo phiên; không dời hạn theo hoạt động |
+| Sliding | Tính idle window từ hoạt động hợp lệ gần nhất; có thể gia hạn tới absolute cap |
 
-SLIDING (gia hạn theo hoạt động):
-   mỗi lần hoạt động → đẩy hạn lùi thêm (vd +30' kể từ lần dùng cuối)
-   → đang dùng thì không bao giờ bị đá ra; ngừng 30' thì hết phiên
-   → tiện, nhưng phiên có thể sống VÔ HẠN nếu cứ hoạt động
-```
-
-```diagram
-Thực tế thường KẾT HỢP cả hai:
-   sliding window (vd refresh idle 30')  GIỚI HẠN bở  absolute cap (vd 7 ngày)
-   → "không dùng 30' thì hết" NHƯNG "tối đa 7 ngày dù có dùng tiếp"
-   → vừa tiện vừa có trần an toàn
-```
+Ví dụ một phiên hết hạn nếu không dùng 30 phút và trong mọi trường hợp không vượt 7 ngày. Đây là tham số minh họa, không phải mặc định cho mọi sản phẩm.
 
 > [!TIP]
 > Với mô hình hai token, **sliding** thường được hiện thực ở tầng **refresh** (mỗi lần refresh đẩy hạn refresh lùi, nhưng có absolute cap), còn **access** luôn absolute TTL ngắn cố định. Đừng làm access sliding — nó phá tính stateless (phải cập nhật trạng thái mỗi request).
@@ -160,13 +116,10 @@ app -> api: "Retry một lần khi thao tác có thể thử lại an toàn"
 api -> app: "200 OK nếu vẫn có quyền" {style.stroke-dash: 4}
 ```
 
-```diagram
-Hai chiến lược kích hoạt refresh:
-   (A) REACTIVE — đợi 401 rồi mới refresh + retry request
-        đơn giản; có 1 request "lỡ" phải thử lại
-   (B) PROACTIVE — refresh TRƯỚC khi access hết hạn (vd còn 1' thì refresh)
-        mượt hơn; cần biết exp (decode access) để hẹn giờ
-```
+| Cách refresh | Kích hoạt | Đánh đổi |
+| --- | --- | --- |
+| Reactive | Khi API từ chối vì access token không còn hợp lệ | Có request phải thử lại; tránh lặp và không tự retry thao tác không an toàn |
+| Proactive | Trước `exp` theo lịch phía client | Giảm lỗi hết hạn, nhưng có thể refresh không cần thiết; server vẫn quyết định hiệu lực |
 
 > [!NOTE]
 > Proactive cần đọc `exp` của access (decode payload — không cần verify ở client chỉ để đọc thời gian) rồi đặt timer refresh trước `exp` một khoảng (vd 60 giây). Reactive dựa vào việc bắt 401. Nhiều SDK kết hợp: proactive là chính, reactive là lưới đỡ.
@@ -175,22 +128,21 @@ Hai chiến lược kích hoạt refresh:
 
 ## 7. Đua refresh (race) & cách khử trùng lặp
 
-```diagram
-Vấn đề: access vừa hết hạn, app bắn 5 request song song → CẢ 5 nhận 401
-   → cả 5 cùng gọi /token refresh CÙNG LÚC
-
-Nếu refresh có ROTATION:  request đầu xoay RT1→RT2 (RT1 chết)
-   → 4 request còn lại dùng RT1 (đã chết) → REUSE DETECTION tưởng bị trộm
-   → thu hồi family → user bị đá ra OAN!  (xem Access vs Refresh §6)
-```
+Nếu nhiều request cùng phát hiện token hết hạn, nhiều lượt refresh có thể tranh nhau dùng một credential đang rotate. Lượt đầu đổi token; những lượt khác có thể bị từ chối do dùng lại credential cũ.
 
 **Khử đua (single-flight)**: chỉ cho **một** lần refresh chạy; các request khác *chờ* kết quả đó.
 
-```diagram
-   request 1 → bắt đầu refresh, đặt cờ "đang refresh" + promise chung
-   request 2..5 → thấy cờ → KHÔNG gọi /token, chỉ await promise chung
-   refresh xong → tất cả dùng access mới → retry
-   → chỉ MỘT lần xoay refresh, không kích reuse detection oan
+```d2 title="Nhiều request dùng chung một lượt làm mới token"
+direction: down
+first: Request đầu thấy cần refresh
+others: Các request khác cần refresh
+shared: Một promise refresh dùng chung
+issuer: Token endpoint
+result: Phân phối kết quả thành công hoặc lỗi
+first -> shared: Khởi tạo
+others -> shared: Chờ cùng kết quả
+shared -> issuer: Một lượt trao đổi
+issuer -> result
 ```
 
 > [!WARNING]
@@ -259,24 +211,9 @@ async function doRefresh() {
 
 ## 10. Tóm tắt — Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  exp/nbf/iat = NumericDate (GIÂY từ epoch, KHÔNG mili-giây)    │
-│     cửa sổ hợp lệ = [nbf, exp)                                 │
-│                                                                │
-│  VERIFY:  now < exp + leeway   &&   now >= nbf − leeway        │
-│     leeway 30–60s (chỉ để bù lệch đồng hồ; fix gốc = NTP)      │
-│                                                                │
-│  SLIDING vs ABSOLUTE:                                          │
-│     access  → absolute TTL ngắn (giữ stateless)                │
-│     refresh → sliding (idle) + absolute cap (trần an toàn)     │
-│                                                                │
-│  SILENT REFRESH:  reactive (đợi 401) | proactive (refresh sớm) │
-│  ĐUA REFRESH:  single-flight → chỉ 1 lần xoay → khỏi reuse oan │
-│                                                                │
-│  exp giới hạn blast radius theo THỜI GIAN; KHÔNG thay revoke.  │
-╰────────────────────────────────────────────────────────────────╯
-```
+- NumericDate dùng giây. Lấy đồng hồ server làm nguồn kiểm.
+- `nbf` là mốc bắt đầu, `exp` là mốc kết thúc, leeway chỉ bù sai số nhỏ.
+- Dùng một lượt refresh chung và xử lý rõ lỗi hết phiên.
 
 **3 nguyên tắc xương sống:**
 

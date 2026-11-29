@@ -97,28 +97,11 @@ Ví dụ header phổ biến nhất:
 
 Các giá trị phổ biến:
 
-```diagram
-╭───────────────────────────────────────────────────────────────────────╮
-│  Symmetric (cùng 1 key ký + verify)                                   │
-│  ─────────────────────────────────                                    │
-│  HS256 = HMAC + SHA-256    ← phổ biến nhất cho monolith               │
-│  HS384 = HMAC + SHA-384                                               │
-│  HS512 = HMAC + SHA-512                                               │
-│                                                                       │
-│  Asymmetric (private key ký, public key verify)                       │
-│  ──────────────────────────────────────────────                       │
-│  RS256 = RSA-PKCS1-v1.5 + SHA-256   ← phổ biến nhất cho microservice  │
-│  RS384 / RS512                                                        │
-│  PS256 = RSA-PSS + SHA-256          ← an toàn hơn RS256               │
-│  ES256 = ECDSA + P-256 + SHA-256    ← key nhỏ, nhanh                  │
-│  ES384 / ES512                                                        │
-│  EdDSA = Ed25519 / Ed448            ← mới nhất, nhanh nhất            │
-│                                                                       │
-│  Đặc biệt                                                             │
-│  ────────                                                             │
-│  none   = KHÔNG ký!                 ← nguy hiểm, xem mục bảo mật      │
-╰───────────────────────────────────────────────────────────────────────╯
-```
+| Họ | Ví dụ `alg` | Khóa |
+| --- | --- | --- |
+| HMAC | `HS256`, `HS384`, `HS512` | Cùng shared secret cho tạo và verify MAC |
+| RSA | `RS256`, `PS256` | Private key ký, public key verify |
+| ECDSA | `ES256`, `ES384`, `ES512` | Cặp khóa EC phù hợp thuật toán |
 
 > [!IMPORTANT]
 > **Đừng bao giờ tin `alg` trong header một cách mù quáng.** Kẻ tấn công có thể sửa `alg` thành `none` (bỏ ký) hoặc đổi `RS256` thành `HS256` (dùng public key làm HMAC secret) để bypass verification. Server **phải** cố định thuật toán ở phía server, không dùng giá trị `alg` từ token gửi lên. Xem chi tiết tại [Algorithm Confusion Attack](/security/algorithm-confusion/).
@@ -137,28 +120,13 @@ Trong hệ thống production, server thường có nhiều signing key (ví d�
 
 Luồng verify khi có `kid`:
 
-```diagram
-Client gửi JWT
-      │
-      ▼
-Server đọc header → kid = "key-2024-Q3"
-      │
-      ▼
-Tìm trong bộ key: {
-  "key-2024-Q2": RSAPublicKey(...),   ← key cũ (đã rotate)
-  "key-2024-Q3": RSAPublicKey(...),   ← key hiện tại ✅ dùng cái này
-  "key-2024-Q4": RSAPublicKey(...)    ← key tương lai (pre-staged)
-}
-      │
-      ▼
-Verify signature bằng key "key-2024-Q3"
-```
+Verifier đọc `kid` như gợi ý tra cứu trong bộ khóa của issuer đã cấu hình. Sau khi đổi khóa ký, giữ các public key cần để verify token còn hạn; xem [Xoay khóa](/cryptography/key-rotation/).
 
 ### 3.4. Header sau khi Base64URL encode
 
 JSON header `{"alg":"HS256","typ":"JWT"}` đi qua các bước:
 
-```diagram
+```text
 Bước 1: JSON string (UTF-8 bytes)
    {"alg":"HS256","typ":"JWT"}
 
@@ -196,24 +164,7 @@ Payload cũng là một JSON object, chứa các **claims** — các cặp key-v
 
 JWT chia claims thành 3 nhóm:
 
-```diagram
-╭───────────────────────────────────────────────────────────────────────╮
-│  1. REGISTERED CLAIMS (RFC 7519 định nghĩa)                           │
-│     ──────────────────                                                │
-│     Tên ngắn (3 ký tự) để tiết kiệm kích thước token.                 │
-│     Không bắt buộc, nhưng KHUYẾN NGHỊ MẠNH.                           │
-│                                                                       │
-│  2. PUBLIC CLAIMS                                                     │
-│     ──────────────                                                    │
-│     Tên do cộng đồng/tổ chức đăng ký với IANA.                        │
-│     Ví dụ: "email", "name", "picture" (OpenID Connect).               │
-│                                                                       │
-│  3. PRIVATE CLAIMS                                                    │
-│     ───────────────                                                   │
-│     Tên do BẠN tự đặt — thỏa thuận giữa producer và consumer.         │
-│     Ví dụ: "tenant_id", "permissions", "plan".                        │
-╰───────────────────────────────────────────────────────────────────────╯
-```
+RFC 7519 phân biệt registered claims (tên chuẩn như `iss`, `sub`, `exp`), public claims (tên tránh trùng) và private claims (do các bên thỏa thuận). Xem [Claims](/fundamentals/claims/) để chọn tên và biết verifier phải yêu cầu claim nào.
 
 ### 4.3. Registered Claims chi tiết
 
@@ -233,18 +184,7 @@ JWT chia claims thành 3 nhóm:
 
 Tất cả claim thời gian (`exp`, `nbf`, `iat`) dùng **Unix timestamp** — số giây kể từ 1970-01-01T00:00:00Z (UTC):
 
-```diagram
-exp = 1719306000
-
-Chuyển sang thời gian người đọc:
-   1719306000 giây kể từ 1970-01-01 00:00:00 UTC
-   = 2024-06-25T14:00:00Z
-   = 25/06/2024, 9:00 PM (giờ Việt Nam, UTC+7)
-
-Khi verify, server so:
-   NOW() = 1719305500  →  1719305500 < 1719306000  →  token còn hạn ✅
-   NOW() = 1719306001  →  1719306001 > 1719306000  →  token HẾT HẠN ❌
-```
+`exp = 1719306000` tương ứng `2024-06-25 09:00:00 UTC`. Giá trị dùng giây từ Unix epoch, không phải chuỗi timestamp hoặc mili-giây.
 
 > [!TIP]
 > Hầu hết server cho phép **clock skew** (lệch đồng hồ) 30–60 giây. Nếu server A cấp token với `exp=1000` nhưng đồng hồ server B chậm 5 giây, server B thấy `now=995 < 1000` → vẫn chấp nhận. Không có clock skew tolerance, hệ thống distributed sẽ reject token hợp lệ liên tục.
@@ -288,51 +228,15 @@ Header và Payload ai cũng đọc được, ai cũng sửa được (chỉ cầ
 
 Signature là kết quả của việc **ký số** (digital signing) lên nội dung Header + Payload. Nếu bất kỳ byte nào trong Header hoặc Payload thay đổi, signature sẽ **không khớp** khi verify → server reject token.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Kẻ tấn công muốn sửa role:                                         │
-│                                                                     │
-│  Token gốc (server ký):                                             │
-│     Header.{"role":"user",...}.Signature_ĐÚNG                       │
-│                                                                     │
-│  Token giả mạo (kẻ tấn công sửa):                                   │
-│     Header.{"role":"admin",...}.Signature_ĐÚNG    ← vẫn sig cũ!     │
-│                                                                     │
-│  Server verify:                                                     │
-│     sign(Header + Payload_MỚI)  ≠  Signature_CŨ  →  ❌ REJECT       │
-│                                                                     │
-│  Kẻ tấn công KHÔNG THỂ tạo signature mới vì:                        │
-│     → HS256: không biết secret key                                  │
-│     → RS256: không có private key                                   │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Nếu nội dung đã ký thay đổi, verifier sẽ không còn xác minh được chữ ký cũ. Chỉ dùng role hoặc scope sau khi xác minh chữ ký và các claims bắt buộc.
 
 ### 5.2. Cách tạo Signature — từng bước
 
 Quá trình tạo signature cho thuật toán **HS256** (HMAC-SHA256):
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Input:                                                             │
-│     header_b64  = Base64URL(header_json)   = "eyJhbGci..."          │
-│     payload_b64 = Base64URL(payload_json)  = "eyJzdWIi..."          │
-│     secret      = "my-super-secret-key-256-bit"                     │
-│                                                                     │
-│  Bước 1: Nối header + payload bằng dấu chấm                         │
-│     signing_input = header_b64 + "." + payload_b64                  │
-│                   = "eyJhbGci...eyJzdWIi..."                        │
-│                                                                     │
-│  Bước 2: HMAC-SHA256(secret, signing_input)                         │
-│     → 32 bytes raw hash                                             │
-│     = 49 f9 4a c7 04 49 48 c7 8a 28 5d 90 4f 87 f0 a4               │
-│       c7 89 7f 7e 8f 3a 4e b2 25 5f da 75 0b 2c c3 97               │
-│                                                                     │
-│  Bước 3: Base64URL encode hash                                      │
-│     = "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"                 │
-│                                                                     │
-│  Output: Signature = "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"  │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+- Nối hai phần Base64URL đầu bằng dấu `.` để lấy signing input.
+- Dùng thư viện tính HMAC-SHA256 trên đúng bytes đó với shared secret.
+- Base64URL 32 byte kết quả thành 43 ký tự không padding; ghép thành phần thứ ba.
 
 Bằng mã giả (pseudocode):
 
@@ -358,16 +262,7 @@ Chú ý:
 - Dấu chấm `.` nằm giữa cũng là **một phần** của signing input.
 - Bất kỳ thay đổi nào — kể cả thêm/bớt 1 khoảng trắng trong JSON gốc — sẽ thay đổi Base64URL output → signing input khác → signature khác.
 
-```diagram
-Signing input (ký lên chuỗi NÀY):
-
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0"
-   ◄──────── header (Base64URL) ─────────►.◄── payload (Base64URL) ──►
-                                          │
-                                     dấu chấm là
-                                     MỘT PHẦN của
-                                     signing input
-```
+Signing input là bytes ASCII của `encodedHeader + "." + encodedPayload`. Không đưa phần signature vào input và không parse hay serialize lại JSON trước khi kiểm.
 
 ### 5.4. HS256 vs RS256 — Symmetric vs Asymmetric signing
 
@@ -380,25 +275,10 @@ Signing input (ký lên chuỗi NÀY):
 | **Ưu điểm** | Nhanh, đơn giản | Verifier không cần biết secret |
 | **Nhược điểm** | Mọi verifier đều biết secret → ai cũng ký được | Chậm hơn, key lớn hơn |
 
-```diagram
-HS256 (Symmetric):
-   ┌─────────────┐                     ┌─────────────┐
-   │ Auth Server │                     │ API Server  │
-   │  secret=K   │────── JWT ────────▶ │  secret=K   │
-   │  SIGN(K)    │                     │  VERIFY(K)  │
-   └─────────────┘                     └─────────────┘
-   Cả hai dùng CÙNG key K.
-   Nếu API Server bị hack → kẻ tấn công có K → giả mạo token.
-
-RS256 (Asymmetric):
-   ┌─────────────┐                     ┌─────────────┐
-   │ Auth Server │                     │ API Server  │
-   │ private_key │────── JWT ────────▶ │ public_key  │
-   │  SIGN(priv) │                     │ VERIFY(pub) │
-   └─────────────┘                     └─────────────┘
-   API Server chỉ có public key — không thể giả mạo token.
-   Kể cả API Server bị hack, kẻ tấn công không ký được token mới.
-```
+| Thuật toán | Issuer | Verifier |
+| --- | --- | --- |
+| HS256 | Giữ secret `K` | Cũng giữ `K`; có khả năng tạo MAC |
+| RS256 | Giữ private key | Chỉ cần public key; không ký được bằng khóa này |
 
 > [!IMPORTANT]
 > Trong kiến trúc microservice, **luôn dùng asymmetric** (RS256, ES256, EdDSA). Nếu dùng HS256, mọi service đều biết secret → bất kỳ service nào bị compromise đều có thể ký token giả mạo cho toàn hệ thống.
@@ -429,18 +309,10 @@ Base64URL (**RFC 4648 §5**) thay thế đúng 2 ký tự và bỏ padding:
 | Ký tự thứ 63 | `/` | `_` (dấu gạch dưới) |
 | Padding | `=` (1 hoặc 2 cuối) | **Bỏ hết** (không có `=`) |
 
-```diagram
-Ví dụ cùng một dữ liệu:
-
-   Base64 thường:  SGVsbG8rV29ybGQ/==
-                                +     /   ==
-                                │     │    │
-                                ▼     ▼    ▼
-   Base64URL:      SGVsbG8tV29ybGQ_
-                                -     _   (không có ==)
-
-JWT dùng Base64URL → an toàn trong URL, header, cookie mà không cần escape.
-```
+| Biến thể | Ký tự 62 / 63 | Padding trong JWS Compact |
+| --- | --- | --- |
+| Base64 | `+` / `/` | Base64 thường có thể dùng `=` |
+| Base64URL | `-` / `_` | Bỏ `=` theo JWS |
 
 ### 6.3. Vì sao bỏ padding
 
@@ -480,27 +352,14 @@ Dấu chấm được chọn vì:
 3. **Không cần escape trong HTTP header** — dấu chấm không phải ký tự đặc biệt trong header value.
 4. **Đơn giản** — split bằng `.` cho ra đúng 3 phần, không cần parser phức tạp.
 
-```diagram
-Tại sao KHÔNG dùng các ký tự khác?
-
-   Dấu ","  → xung đột với JSON array, header value separator
-   Dấu ":"  → xung đột với URL scheme (https:)
-   Dấu ";"  → xung đột với cookie separator
-   Dấu "|"  → một số hệ thống escape nó
-   Dấu "."  → ✅ không xung đột đâu cả, hợp lệ trong URL, header, cookie path
-```
+Dấu `.` là separator do JWS Compact quy định và không nằm trong bảng chữ cái Base64URL. Đừng tự chọn separator khác.
 
 ### 7.3. Ghép lại thành token hoàn chỉnh
 
 ```text
-final_token = Base64URL(header) + "." + Base64URL(payload) + "." + Base64URL(signature)
+final_token = BASE64URL(header) + "." + BASE64URL(payload) + "." + BASE64URL(signature)
 
-             ┌─── Header ────┐   ┌──── Payload ────┐   ┌──── Signature ────┐
-             eyJhbGciOiJIUzI1N . eyJzdWIiOiIxMjM0NT . SflKxwRJSMeKKF2QT4f
-             iIsInR5cCI6IkpXVC   Y3ODkwIiwibmFtZSI6   wpMeJf36POk6yJV_adQ
-             J9                   IkpvaG4gRG9lIiwiaW   ssw5c
-                                  F0IjoxNTE2MjM5MDIy
-                                  fQ
+eyJhbGci....eyJzdWIi....SflKxwRJ...
 ```
 
 ---
@@ -584,23 +443,7 @@ for i, part in enumerate(token.split(".")):
 
 JWT đi kèm **mọi HTTP request** trong header `Authorization`. Kích thước token ảnh hưởng trực tiếp đến bandwidth và latency.
 
-```diagram
-Kích thước ước lượng từng phần:
-
-   Header (tối thiểu):
-      {"alg":"HS256","typ":"JWT"}  →  36 bytes JSON  →  ~48 chars Base64URL
-
-   Payload (ví dụ nhỏ, 5 claims):
-      {"sub":"u42","role":"admin","iat":...,"exp":...,"iss":"..."}
-      →  ~120 bytes JSON  →  ~160 chars Base64URL
-
-   Signature:
-      HS256 → 32 bytes  →  43 chars Base64URL
-      RS256 → 256 bytes →  342 chars Base64URL
-
-   Tổng (HS256, payload nhỏ):   ~253 chars   ← chấp nhận được
-   Tổng (RS256, payload nhỏ):   ~552 chars   ← vẫn OK
-```
+Base64URL tăng độ dài khoảng 4/3 so với bytes gốc. Tính riêng ba đoạn và cộng hai dấu chấm. Chữ ký HS256 32 byte thành 43 ký tự; với RSA-2048, chữ ký 256 byte thành 342 ký tự.
 
 ### 9.2. Token phình khi nào
 
@@ -630,34 +473,12 @@ Kích thước ước lượng từng phần:
 
 Nhiều người nhầm lẫn JWT với JWS, hoặc nghĩ JWT = mã hóa. Thực tế chúng là các spec khác nhau trong bộ tiêu chuẩn **JOSE** (JSON Object Signing and Encryption):
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────╮
-│                          JOSE Framework                              │
-│                                                                      │
-│  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐                 │
-│  │     JWT     │   │     JWS     │   │     JWE     │                 │
-│  │  RFC 7519   │   │  RFC 7515   │   │  RFC 7516   │                 │
-│  │             │   │             │   │             │                 │
-│  │ Định dạng   │   │ Ký số       │   │ Mã hóa      │                 │
-│  │ claims      │   │ (signed)    │   │ (encrypted) │                 │
-│  │             │   │             │   │             │                 │
-│  │ "Phong bì"  │   │ "Con dấu"   │   │ "Két sắt"   │                 │
-│  └──────┬──────┘   └──────┬──────┘   └──────┬──────┘                 │
-│         │                 │                 │                        │
-│         ▼                 ▼                 ▼                        │
-│  JWT dùng JWS          JWS bảo vệ      JWE bảo vệ                    │
-│  hoặc JWE để           tính toàn vẹn    tính bí mật                  │
-│  truyền claims         (integrity)      (confidentiality)            │
-│                                                                      │
-│  ┌─────────────┐   ┌─────────────┐                                   │
-│  │     JWK     │   │     JWA     │                                   │
-│  │  RFC 7517   │   │  RFC 7518   │                                   │
-│  │             │   │             │                                   │
-│  │ Định dạng   │   │ Danh sách   │                                   │
-│  │ key (JSON)  │   │ thuật toán  │                                   │
-│  └─────────────┘   └─────────────┘                                   │
-╰──────────────────────────────────────────────────────────────────────╯
-```
+| Chuẩn | Chức năng |
+| --- | --- |
+| JWT (RFC 7519) | Định dạng claims và quy tắc JWT |
+| JWS (RFC 7515) | Bảo vệ toàn vẹn bằng chữ ký hoặc MAC |
+| JWE (RFC 7516) | Mã hóa nội dung và xác thực bằng tag |
+| JWK (RFC 7517) | Biểu diễn khóa dưới dạng JSON |
 
 | Spec | RFC | Một câu | Cấu trúc compact |
 |------|-----|---------|-------------------|
@@ -693,15 +514,7 @@ Verify signature chỉ là **bước 1** trong quy trình validate. Xem [Luồng
 
 ❌ **Sai.** Base64 là **encoding** (chuyển đổi biểu diễn), không phải **encryption** (mã hóa). Encoding có thể đảo ngược bởi bất kỳ ai mà không cần key. Encryption cần key để giải mã.
 
-```diagram
-Encoding (ai cũng decode được):
-   "Hello" ──Base64──▶ "SGVsbG8=" ──Base64 decode──▶ "Hello"
-   Không cần key. Không bảo mật gì cả.
-
-Encryption (cần key để decrypt):
-   "Hello" ──AES(key)──▶ "xK3j..." ──AES(key)──▶ "Hello"
-   Không có key → không đọc được.
-```
+`SGVsbG8=` giải mã ra `Hello` mà không cần khóa. Base64 chỉ đổi biểu diễn; với JWS Compact thì dùng Base64URL không padding.
 
 ### 11.4. "Token ngắn hơn = an toàn hơn"
 
@@ -717,33 +530,10 @@ Encryption (cần key để decrypt):
 
 ### Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│                        JWT STRUCTURE CHEAT SHEET                   │
-│                                                                    │
-│  Token = Base64URL(Header) . Base64URL(Payload) . Base64URL(Sig)   │
-│                                                                    │
-│  HEADER:                                                           │
-│    • JSON: {"alg":"HS256","typ":"JWT"}                             │
-│    • alg: thuật toán ký (KHÔNG tin mù quáng!)                      │
-│    • kid: key ID (khi có nhiều key)                                │
-│                                                                    │
-│  PAYLOAD:                                                          │
-│    • JSON chứa claims (thông tin)                                  │
-│    • Registered: iss, sub, aud, exp, nbf, iat, jti                 │
-│    • Thời gian = Unix timestamp (giây)                             │
-│    • KHÔNG được encrypt → KHÔNG chứa bí mật                        │
-│                                                                    │
-│  SIGNATURE:                                                        │
-│    • = Sign(Base64URL(header) + "." + Base64URL(payload), key)     │
-│    • Chống giả mạo, KHÔNG chống đọc trộm                           │
-│    • HS256: 32 bytes | RS256: 256 bytes | ES256: 64 bytes          │
-│                                                                    │
-│  BASE64URL (không phải Base64):                                    │
-│    • + → -    / → _    Bỏ padding (=)                              │
-│    • An toàn trong URL, header, cookie                             │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- JWS Compact có `header.payload.signature`; JWE Compact có năm phần.
+- Header mang metadata như `alg` và `kid`; ứng dụng không dùng nó để quyết định policy tin cậy.
+- Payload có claims, thường đọc được với JWS.
+- Verify chữ ký, claims và quyền trước khi dùng dữ liệu.
 
 ### 3 nguyên tắc
 

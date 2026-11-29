@@ -29,19 +29,7 @@ Bạn vận hành một nền tảng SaaS B2B — kiểu Stripe / Notion / Slack
 
 Đó là bài toán **tenant isolation**. Nó khó không phải vì thiếu công cụ, mà vì cách ly phải đúng ở **từng lớp** — từ token (JWT mang danh tính tenant), qua service (kiểm tra ranh giới tenant), đến DB (filter theo tenant_id). Sai một lớp, dữ liệu rò rỉ. Và khi đã rò rỉ, hậu quả là **cross-tenant data leak** — lỗi chết người của SaaS multi-tenant: user tenant A gõ một URL và đọc được bill của tenant B, vì không service nào check "token này thuộc tenant nào, resource đó thuộc tenant nào, có khớp không".
 
-```diagram
-   User tenant A đăng nhập → token ghi tid: "tenant-A"
-                                     │
-                                     ▼
-   Gọi GET /api/invoices/inv_5f8a2c  (resource thuộc tenant B)
-                                     │
-                                     ▼
-   Service: verify JWT ✓ (signature đúng, chưa hết hạn)
-            NHƯNG:  không check tid(token) vs tid(resource)
-                                     │
-                                     ▼
-   ❌ Trả bill tenant B cho user tenant A   ← LEAK
-```
+Ví dụ token của tenant A không được cấp quyền với invoice của tenant B, kể cả khi có cùng scope `invoices:read`. Service phải kiểm quyền theo tenant của tài nguyên, không chỉ theo scope.
 
 Lỗi này không nằm ở chữ ký hay expiration — nó nằm ở chỗ **không ai kiểm tra ranh giới tenant**. Đây là lỗi top-1 multi-tenant, và là lỗi có thể giết cả công ty. Doc này mổ xẻ cách thiết kế JWT sao cho tenant isolation là điều kiểm tra đầu tiên, không phải điều bỏ quên cuối.
 
@@ -51,16 +39,10 @@ Lỗi này không nằm ở chữ ký hay expiration — nó nằm ở chỗ **k
 
 **Multi-tenant**: một bộ phần mềm phục vụ nhiều tổ chức (tenant) cùng lúc, dữ liệu của các tenant **cùng nằm trong hạ tầng chung** nhưng phải **cách ly hoàn toàn** về mặt logic. Khác với single-tenant (một công ty = một bộ cài riêng), multi-tenant dùng chung code, chung DB, chung hạ tầng — chỉ khác nhau ở **dữ liệu và quyền**.
 
-```diagram
-   Single-tenant (cũ):                 Multi-tenant (SaaS hiện đại):
-   ┌──────────┐  ┌──────────┐          ┌─────────────────────────────┐
-   │ App A    │  │ App B    │          │  Một bộ code                │
-   │ + DB A   │  │ + DB B   │          │  phục vụ 1000 tenant        │
-   │ (riêng)  │  │ (riêng)  │          │  + 1 DB shared              │
-   └──────────┘  └──────────┘          │  (dữ liệu chia theo tid)    │
-                                       └─────────────────────────────┘
-   Cách ly vật lý                      Cách ly LOGIC — dễ rò rỉ nếu sai
-```
+| Mô hình | Ứng dụng và dữ liệu |
+| --- | --- |
+| Single-tenant | Mỗi tenant có một deployment hoặc database riêng tùy hợp đồng cách ly |
+| Shared SaaS | Cùng application phục vụ nhiều tenant; ràng buộc tenant ở dữ liệu, cache và policy |
 
 Vì sao JWT khó hơn trong multi-tenant? Vì token phải mang theo **danh tính kép**: *ai* (user) thuộc *tổ chức nào* (tenant). Verifier phải kiểm tra **cả hai** — và phải kiểm tra xem user của tenant này **có được chạm vào resource của tenant khác không**.
 
@@ -104,13 +86,9 @@ Mọi token multi-tenant **bắt buộc** có một claim định danh tenant. K
 
 Claim `tid` không phải "thông tin tham khảo" — nó là **ranh giới bảo mật**. Hai quy tắc bắt buộc:
 
-```diagram
-   Quy tắc 1: tid BẮT BUỘC có trong mọi access token
-              thiếu tid → REJECT ngay (không biết tenant nào)
-
-   Quy tắc 2: tid trong token phải KHỚP với tid của resource truy cập
-              tid(token) != tid(resource) → 403 Forbidden
-```
+- Trong profile này, token phải mang `tid` và phải được xác minh trước khi dùng.
+- Không dùng giá trị tenant do client chỉ định thay cho tenant đã xác minh.
+- Kiểm membership và tenant thực của tài nguyên trước khi đọc hoặc ghi.
 
 <Callout type="error" title="tid không có = mời gọi leak">
 Một SaaS từng leak vì service "quên" require `tid` ở một số endpoint "internal". Hệ quả: token cũ không có `tid` vẫn dùng được, và vì không check tenant → đọc được data mọi tenant. Quy tắc: middleware **reject mọi token thiếu `tid`**, không có ngoại lệ — kể cả endpoint "internal".
@@ -137,14 +115,7 @@ Multi-tenant mở ra vấn đề mà single-tenant không có: **cùng một use
 
 Trong single-tenant, scope thường là: `invoices:read`. Trong multi-tenant, câu hỏi là: *invoices của **tenant nào**?*
 
-```diagram
-   Token tenant A:   scope = "invoices:read"
-                    → đọc invoices của tenant nào?  ← KHÔNG RÕ
-
-   Nếu user thuộc 2 tenant (A, B):
-   Token tenant A:   scope = "invoices:read"  +  tid = "tenant-A"
-                    → chỉ đọc được invoices của tenant A  ✓ RÕ
-```
+`invoices:read` trả lời **được làm gì**, không trả lời **ở tenant nào**. Kết hợp scope với `tid` và tenant thực của hóa đơn để quyết định quyền.
 
 Khóa ở đây: **scope phải đi kèm `tid` rõ ràng**. Token có `scope: invoices:read` chỉ có nghĩa trong context của `tid` trong cùng token.
 
@@ -157,12 +128,10 @@ Khóa ở đây: **scope phải đi kèm `tid` rõ ràng**. Token có `scope: in
 
 Hầu hết SaaS dùng mô hình đầu — **mỗi login session gắn đúng 1 tenant**. Khi user muốn "chuyển tenant", phải đăng nhập lại hoặc đổi token (xem [§9 token exchange](#9-token-exchange-khi-gọi-service-khác-tenant-scope)).
 
-```diagram
-   User anne@consult.com
-      ├── Login chọn tenant A → token: tid=A, scope="invoices:write"
-      ├── Login chọn tenant B → token: tid=B, scope="invoices:read"
-      └── KHÔNG có 1 token dùng cho cả 2 tenant
-```
+| Token được cấp cho | `tid` | Scope minh họa |
+| --- | --- | --- |
+| Tenant A | `A` | `invoices:write` |
+| Tenant B | `B` | `invoices:read` |
 
 > [!IMPORTANT]
 > Quy tắc vàng multi-tenant: **một token, một tenant**. Tránh nhét nhiều tenant vào cùng token (`tid: ["A","B"]`) trừ khi thực sự cần — vì mỗi request vẫn chỉ truy cập 1 tenant, để nhiều tenant chỉ tăng phức tạp và tăng diện tấn công.
@@ -181,34 +150,11 @@ Trong single-tenant, một cặp key cho toàn hệ thống là đủ. Trong mul
 | **Key per-tenant** | Mỗi tenant 1 cặp key | Isolate hoàn toàn, rotate độc lập | Phức tạp, JWKS lớn |
 | **Shared + kid** | 1 key cho mọi tenant nhưng mỗi tenant có `iss` khác | Trung dung | Phải check `iss` nghiêm ngặt |
 
-```diagram
-   Shared key (đơn giản, cho SaaS nhỏ):
-   ┌───────────────────────────────┐
-   │ Auth Server (1 cặp key)       │
-   │   mọi tenant → cùng key       │
-   └───────────────┬───────────────┘
-                   │
-        ┌──────────┼──────────┐
-        ▼          ▼          ▼
-    Service    Service    Service
-    (verify    (verify    (verify
-     cùng key)  cùng key)  cùng key)
-   ⚠ Chỉ an toàn nếu check tid kỹ
-
-   Key per-tenant (isolate cao, cho enterprise):
-   ┌───────────────────────────────┐
-   │ Auth Server (nhiều cặp key)   │
-   │   tenant A → key-A            │
-   │   tenant B → key-B            │
-   └───────────────┬───────────────┘
-                   │
-        ┌──────────┼──────────┐
-        ▼          ▼          ▼
-    Service    Service    Service
-    (verify    (verify    (verify
-     theo tid)  theo tid)  theo tid)
-   ✅ Tenant A's key không thể verify token tenant B
-```
+| Mô hình khóa ký | Đánh đổi |
+| --- | --- |
+| Khóa dùng chung | Dễ vận hành hơn, nhưng khóa lộ có ảnh hưởng rộng |
+| Khóa theo tenant | Thu hẹp phạm vi khóa; quản lý thêm khóa, JWKS và rotation |
+| Kết hợp | Tách khóa cho tenant có yêu cầu cao; tenant còn lại theo policy khóa chung |
 
 ### 5.2. Vì sao key per-tenant mạnh hơn
 
@@ -230,23 +176,14 @@ Chi tiết JWKS và key rotation: [jwk-and-jwks](/cryptography/jwk-and-jwks/) v�
 
 ### 6.1. Bốn lớp phòng tuyến tenant isolation
 
-```diagram
-   Request: GET /api/invoices/inv_5f8a2c
-      │
-      ▼
-   Lớp 1: Gateway — verify chữ ký, check tid có trong token
-      │
-      ▼
-   Lớp 2: Service middleware — extract tid, gắn vào request context
-      │
-      ▼
-   Lớp 3: Authorization — check user có quyền invoices:read trong tid này
-      │
-      ▼
-   Lớp 4: DATA LAYER ★ — query DB luôn WHERE tenant_id = tid
-      │
-      ▼
-   ❌ Nếu lớp 4 bỏ sót WHERE → leak (dù 3 lớp trên pass)
+```d2 title="Cách ly tenant tại bốn lớp, không chỉ gateway"
+direction: down
+request: Request có access token
+gateway: Gateway verify token và kiểm tid bắt buộc
+middleware: Middleware chuyển tenant context đã xác minh
+policy: Service kiểm scope, membership và tenant của tài nguyên
+db: DB giới hạn truy vấn theo tenant hoặc RLS {shape: cylinder}
+request -> gateway -> middleware -> policy -> db
 ```
 
 Lớp 4 là nơi hay bị quên nhất. Developer viết `SELECT * FROM invoices WHERE id = ?` và quên `AND tenant_id = ?`. Hậu quả: đúng ID thì ra invoice — bất kể tenant nào.
@@ -287,26 +224,11 @@ Có hai cách triển khai hạ tầng multi-tenant, ảnh hưởng tới thiế
 
 ### 7.1. Shared tenancy (phổ biến)
 
-```diagram
-   ┌──────────────────────────────────────────────────┐
-   │  Một cụm hạ tầng dùng chung cho mọi tenant       │
-   │  ┌─────┬─────┬─────┬─────┬─────┐                 │
-   │  │ t-A │ t-B │ t-C │ t-D │ ... │ (cùng DB)       │
-   │  └─────┴─────┴─────┴─────┴─────┘                 │
-   └──────────────────────────────────────────────────┘
-   → Tiết kiệm, dễ vận hành, isolation logic (tid + RLS)
-```
+Shared tenancy dùng cùng hạ tầng, nhưng mọi truy vấn, cache và policy phải giữ ràng buộc tenant. Row-level security là một lớp kiểm thêm, không thay thế kiểm quyền trước truy vấn.
 
 ### 7.2. Dedicated tenancy (enterprise)
 
-```diagram
-   ┌──────────────────┐  ┌──────────────────┐
-   │ Tenant Enterprise│  │  Tenant SMB      │
-   │  (DB riêng,      │  │  (DB shared      │
-   │   key riêng)     │  │  với 1000 t khác)│
-   └──────────────────┘  └──────────────────┘
-   → Enterprise trả thêm tiền cho isolation vật lý
-```
+Dedicated tenancy có thể dùng database riêng, khóa riêng hoặc cả hai theo yêu cầu. Tách khóa không tự cách ly dữ liệu, và tách DB không thay thế kiểm issuer, audience và tenant context.
 
 | Tiêu chí | Shared | Dedicated (silos) |
 |----------|--------|-------------------|
@@ -349,14 +271,7 @@ verify -> reject: Không hợp lệ
 
 Khi user thuộc nhiều tenant, auth server **bắt buộc** hỏi user chọn tenant trước khi cấp token. Đừng cố "chọn default tenant" — vì:
 
-```diagram
-   SAI:  auto-chọn tenant đầu tiên → token tid=default
-         → user muốn làm việc với tenant khác phải đăng xuất, đăng nhập lại
-         → UX tệ, dễ tạo token sai context
-
-   ĐÚNG: hiển thị tenant picker → user chọn rõ ràng
-         → token tid = tenant user chọn → mọi request sau ở đúng context
-```
+Nếu người dùng thuộc nhiều tenant, cho họ chọn trong danh sách membership đã kiểm. Cấp lại token cho tenant được chọn, không lấy tenant mặc định bất chấp ngữ cảnh đang làm việc.
 
 > [!NOTE]
 > Token luôn có **đúng 1 `tid`**. Khi user muốn "chuyển tenant" trong cùng phiên, không sửa token — mà dùng **token exchange** (xem [§9](#9-token-exchange-khi-gọi-service-khác-tenant-scope)) để lấy token mới có `tid` khác.
@@ -404,15 +319,7 @@ Multi-tenant có năm điểm nóng leak cross-tenant. Kiểm tra từng điểm
 | 4 | **Token thiếu tid** | Endpoint "internal" quên require `tid` | Middleware reject mọi token thiếu `tid` |
 | 5 | **Search index cross-tenant** | ElasticSearch/Lucene trả kết quả mọi tenant | Filter `tenant_id` ở query |
 
-```diagram
-   ⚠ Cache là điểm nguy hiểm ít được để ý:
-   Key: "invoice:inv_5f8a2c"  →  value: {amount, tenant_id=B}
-   User tenant-A gọi GET /invoices/inv_5f8a2c
-   Service: check cache → hit → trả luôn (KHÔNG check tid)  →  LEAK
-
-   ĐÚNG: cache key phải là "tenant-A:invoice:inv_5f8a2c"
-         → user tenant-B gọi cùng ID → cache miss → query DB → 0 dòng
-```
+Cache kết quả theo tenant **đã xác minh**, ví dụ `invoice:<tid>:<id>`. Phân quyền trước khi trả dữ liệu từ cache; tenant trong URL hoặc cache key không đủ để cấp quyền.
 
 > [!IMPORTANT]
 > Năm điểm trên đều có chung một triệu chứng: **service verify JWT kỹ, chữ ký đúng, nhưng vẫn leak**. Vì leak không nằm ở auth — nó nằm ở chỗ **service không gắn tid vào mọi tầng**: DB query, cache key, search index, URL routing. Multi-tenant security = JWT tốt + **tid lọt qua mọi tầng** cho đến DB.
@@ -558,25 +465,10 @@ SAI:  đọc tid(token) rồi tin luôn → "user tenant-A, chắc truy cập da
 
 **Multi-tenant JWT = JWT + tenant claim xuyên suốt.**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│           MULTI-TENANT JWT — CHEAT SHEET                           │
-│                                                                    │
-│  Token bắt buộc:                                                   │
-│     sub (user), tid (tenant), scope (quyền trong tid này)          │
-│                                                                    │
-│  4 lớp phòng tuyến tenant isolation:                               │
-│     1. Gateway — verify + check tid có trong token                 │
-│     2. Middleware — extract tid, reject nếu thiếu                  │
-│     3. Authorization — check scope trong context tid               │
-│     4. DB ★ — WHERE tenant_id = tid (hoặc RLS)                     │
-│                                                                    │
-│  Quy tắc:                                                          │
-│     • 1 token = 1 tenant (đổi tenant → token exchange)             │
-│     • Mọi cache key, DB query, URL phải có tid                     │
-│     • Key per-tenant cho enterprise, shared+SaaS cho SMB           │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- Đặt `sub`, `tid`, scope và audience theo profile của API.
+- Kiểm tenant ở middleware, policy và tầng dữ liệu, không chỉ ở gateway.
+- Gắn tenant vào cache key; xác minh tài nguyên thuộc đúng tenant trước khi phục vụ.
+- Đổi tenant phải qua policy cấp token cho tenant đích.
 
 **5 nguyên tắc bất di bất dịch:**
 

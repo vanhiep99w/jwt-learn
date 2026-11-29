@@ -81,7 +81,7 @@ Server phải:
 2. **Split** chuỗi còn lại bằng ký tự `.`.
 3. **Kiểm tra** kết quả có đúng **3 phần** không.
 
-```diagram
+```text
 Input: "Bearer eyJhbGci.eyJzdWIi.SflKxw"
 
 Bước 1a: Bỏ "Bearer " → "eyJhbGci.eyJzdWIi.SflKxw"
@@ -122,12 +122,9 @@ Bước 1c: parts.length == 3?
 
 Phần 1 (header) được Base64URL decode thành JSON:
 
-```diagram
+```text
 "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImtleS0yMDI0In0"
-                                │
                          Base64URL decode
-                                │
-                                ▼
 {
   "alg": "RS256",
   "typ": "JWT",
@@ -139,26 +136,7 @@ Phần 1 (header) được Base64URL decode thành JSON:
 
 Đây là nơi hầu hết lỗ hổng JWT xảy ra. Server **phải** kiểm tra `alg` có nằm trong **whitelist** (danh sách cho phép) không.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  KIỂM TRA ALG — ĐÚNG CÁCH                                           │
-│                                                                     │
-│  Server config (CỨNG, không phụ thuộc token):                       │
-│     allowed_algorithms = ["RS256"]                                  │
-│                                                                     │
-│  Token gửi lên:                                                     │
-│     header.alg = ?                                                  │
-│                                                                     │
-│     "RS256"  → ✅ nằm trong whitelist → tiếp tục                    │
-│     "HS256"  → ❌ KHÔNG cho phép → REJECT                           │
-│     "none"   → ❌ KHÔNG cho phép → REJECT                           │
-│     "RS512"  → ❌ KHÔNG cho phép → REJECT                           │
-│                                                                     │
-│  SAI CÁCH (tạo lỗ hổng):                                            │
-│     Đọc alg từ header → dùng luôn alg đó để verify                  │
-│     → Kẻ tấn công đổi alg → bypass signature!                       │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Đối chiếu `alg` với allowlist cấu hình cho profile và loại khóa. Không dùng `alg` để mở rộng thuật toán được phép; nếu không khớp, từ chối trước khi dùng claim.
 
 Tại sao phải allowlist? Xem chi tiết cuộc tấn công tại [Algorithm Confusion](/security/algorithm-confusion/).
 
@@ -182,16 +160,7 @@ Nếu server mong đợi access token, nên kiểm tra `typ == "at+jwt"` để t
 
 Nếu `alg = HS256`, server có **đúng 1 shared secret** (hoặc vài secret nếu rotate):
 
-```diagram
-alg = "HS256"
-      │
-      ▼
-Server lấy secret từ config/env:
-   JWT_SECRET = "my-256-bit-secret-key-dont-share"
-      │
-      ▼
-Dùng secret này cho bước verify signature
-```
+Với profile HS256, lấy shared secret của issuer từ cấu hình hoặc secret manager. Từ chối nếu header, loại khóa hay thuật toán không khớp profile đã chọn.
 
 ### 5.2. RS256 / ES256 — Cần tìm đúng public key
 
@@ -199,60 +168,13 @@ Khi dùng thuật toán asymmetric, server cần **public key** tương ứng. V
 
 Luồng tìm key qua **JWKS** (JSON Web Key Set):
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  1. Đọc header → kid = "key-2024-Q3"                                │
-│                                                                     │
-│  2. Server gọi JWKS endpoint (hoặc đọc từ cache):                   │
-│     GET https://auth.example.com/.well-known/jwks.json              │
-│                                                                     │
-│  3. Response:                                                       │
-│     {                                                               │
-│       "keys": [                                                     │
-│         {                                                           │
-│           "kid": "key-2024-Q2",     ← key cũ, không khớp            │
-│           "kty": "RSA",                                             │
-│           "alg": "RS256",                                           │
-│           "n": "0vx7agoebG...",                                     │
-│           "e": "AQAB",                                              │
-│           "use": "sig"                                              │
-│         },                                                          │
-│         {                                                           │
-│           "kid": "key-2024-Q3",     ← ✅ KHỚP! Dùng key này         │
-│           "kty": "RSA",                                             │
-│           "alg": "RS256",                                           │
-│           "n": "sXch3pQN5...",                                      │
-│           "e": "AQAB",                                              │
-│           "use": "sig"                                              │
-│         }                                                           │
-│       ]                                                             │
-│     }                                                               │
-│                                                                     │
-│  4. Lấy key có kid = "key-2024-Q3" → chuyển thành RSA public key    │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Tra `kid` trong JWKS hoặc cache đã gắn với issuer. Key phải có loại và mục đích tương thích với thuật toán đã cấu hình.
 
 ### 5.3. JWKS caching — Tại sao cần cache
 
 Gọi JWKS endpoint cho **mỗi request** = bottleneck + single point of failure. Best practice:
 
-```diagram
-Request đến, cần verify JWT
-      │
-      ▼
-kid có trong LOCAL CACHE không?
-   ├── CÓ → dùng key từ cache                    ← fast path (~0ms)
-   │
-   └── KHÔNG → gọi JWKS endpoint
-              │
-              ▼
-         kid có trong response?
-           ├── CÓ → cache key + dùng key
-           │        (cache TTL: 1-24 giờ)
-           │
-           └── KHÔNG → 401
-                       (kid lạ, không biết key nào)
-```
+Nếu cache có khóa phù hợp, verify cục bộ. Khi miss, chỉ refetch JWKS tin cậy theo timeout/cooldown; nếu vẫn không có khóa hợp lệ thì từ chối.
 
 > [!IMPORTANT]
 > Caching JWKS là **bắt buộc** trong production. Không cache = mỗi request gọi HTTP tới auth server = latency tăng + auth server quá tải + nếu auth server down thì toàn bộ hệ thống chết. Cache tối thiểu 5 phút, thường 1-24 giờ. Khi cache miss (kid không tìm thấy), fetch lại JWKS một lần — nếu vẫn không có kid, reject.
@@ -278,47 +200,15 @@ Nếu token không có `kid` (header chỉ có `alg`), server phải dùng logic
 
 HMAC-SHA256 là thuật toán **symmetric**: cùng 1 key để ký và verify.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Inputs:                                                            │
-│     signing_input = header_b64 + "." + payload_b64                  │
-│                   = "eyJhbGci...InR5cCI6IkpXVCJ9.eyJzdWIi...fQ"     │
-│     key           = server's JWT_SECRET                             │
-│     received_sig  = phần 3 của token (Base64URL decode → bytes)     │
-│                                                                     │
-│  Verify:                                                            │
-│     expected_sig = HMAC-SHA256(key, signing_input)                  │
-│                                                                     │
-│     constant_time_compare(expected_sig, received_sig)               │
-│        ├── BẰNG NHAU  → ✅ signature hợp lệ                         │
-│        └── KHÁC NHAU  → ❌ REJECT                                   │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+- Dùng chính `header_b64 + "." + payload_b64` nhận được.
+- Thư viện tính MAC bằng shared secret tin cậy và đối chiếu hằng thời gian với phần chữ ký đã decode.
 
 ### 6.2. Verify RS256
 
 RSA-PKCS1-v1.5 + SHA-256 là thuật toán **asymmetric**: private key ký, public key verify.
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Inputs:                                                            │
-│     signing_input = header_b64 + "." + payload_b64                  │
-│     public_key    = RSA public key (từ JWKS hoặc config)            │
-│     received_sig  = phần 3 của token (Base64URL decode → bytes)     │
-│                                                                     │
-│  Verify:                                                            │
-│     hash = SHA-256(signing_input)                                   │
-│                                                                     │
-│     RSA_VERIFY(public_key, hash, received_sig)                      │
-│        ├── VALID   → ✅ signature hợp lệ                            │
-│        └── INVALID → ❌ REJECT                                      │
-│                                                                     │
-│  Bên trong RSA_VERIFY:                                              │
-│     1. "Giải mã" signature bằng public key → ra hash'               │
-│     2. So sánh hash' với hash tính từ signing_input                 │
-│     3. Khớp = token đúng là do người giữ private key ký             │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+- Dùng public key RSA gắn với issuer, lấy từ cấu hình hoặc JWKS tin cậy.
+- Đưa signing input gốc và chữ ký vào hàm verify RSASSA-PKCS1-v1_5 với SHA-256. Thư viện kiểm cả padding và digest.
 
 ### 6.3. Constant-time comparison — Chi tiết bảo mật bị bỏ qua
 
@@ -326,22 +216,7 @@ Khi so sánh `expected_sig` với `received_sig`, **phải dùng constant-time c
 
 Tại sao? Nếu dùng so sánh thông thường (`==`), nó dừng ngay khi gặp byte khác:
 
-```diagram
-So sánh thông thường (KHÔNG AN TOÀN):
-   expected: a1 b2 c3 d4 e5 f6
-   received: a1 b2 c3 XX ...
-                       ↑ byte thứ 4 khác → dừng ngay, trả false
-
-   Kẻ tấn công đo thời gian response:
-   - Sai byte 1: response 0.5ms
-   - Sai byte 2: response 0.6ms
-   - Sai byte 3: response 0.7ms
-   → Đoán từng byte signature! (timing attack)
-
-Constant-time comparison (AN TOÀN):
-   Luôn so sánh TẤT CẢ bytes, dù byte đầu đã sai
-   → Thời gian luôn giống nhau → không leak thông tin
-```
+Không tự so từng byte và trả ngay tại byte sai đầu tiên. Dùng thư viện JOSE hoặc primitive hằng thời gian khi đối chiếu MAC cùng độ dài.
 
 > [!IMPORTANT]
 > Timing attack nghe có vẻ lý thuyết, nhưng đã được chứng minh khai thác thành công trên thực tế — đặc biệt trong mạng nội bộ (low latency, ít jitter). Mọi thư viện JWT nghiêm túc đều dùng constant-time comparison. Nếu bạn tự implement verify, **bắt buộc** phải dùng `hmac.compare_digest()` (Python), `crypto.timingSafeEqual()` (Node.js), `MessageDigest.isEqual()` (Java).
@@ -350,21 +225,7 @@ Constant-time comparison (AN TOÀN):
 
 Nếu server **không kiểm tra alg** mà chỉ đọc từ header:
 
-```diagram
-Token giả mạo:
-   Header: {"alg":"none","typ":"JWT"}
-   Payload: {"sub":"admin","role":"superadmin"}
-   Signature: (rỗng)
-
-   Token: eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiIsInJvbGUiOiJzdXBlcmFkbWluIn0.
-
-Server code tệ:
-   alg = header.alg    // "none"
-   if alg == "none":
-       skip signature check   // ← LOL bỏ qua verify
-   payload = decode(parts[1])
-   user = payload.sub   // "admin" — kẻ tấn công giờ là admin!
-```
+Access token của API này phải có chữ ký theo profile đã cấu hình. Từ chối chế độ không ký thay vì để header vô hiệu bước xác minh.
 
 Giải pháp: **LUÔN reject `alg: none`** trừ khi bạn có lý do cực kỳ đặc biệt (và thường là không).
 
@@ -376,12 +237,9 @@ Giải pháp: **LUÔN reject `alg: none`** trừ khi bạn có lý do cực kỳ
 
 Sau khi signature verified, decode payload:
 
-```diagram
+```text
 "eyJzdWIiOiJ1c2VyLTQyIiwicm9sZSI6ImFkbWluIiwiZXhwIjoxNzE5MzA2MDAwfQ"
-                                │
                          Base64URL decode
-                                │
-                                ▼
 {
   "sub": "user-42",
   "role": "admin",
@@ -396,17 +254,7 @@ Sau khi signature verified, decode payload:
 
 Thứ tự rất quan trọng: **verify signature trước, rồi mới tin payload**.
 
-```diagram
-THỨ TỰ ĐÚNG:
-   1. Verify signature → OK, data chưa bị sửa
-   2. Decode payload → tin được nội dung
-   3. Validate claims → logic nghiệp vụ
-
-THỨ TỰ SAI (tạo lỗ hổng):
-   1. Decode payload → đọc claims
-   2. Dùng claims để quyết định nghiệp vụ    ← NGUY HIỂM! Chưa verify!
-   3. Verify signature → (đã quá muộn)
-```
+Chỉ dùng payload để xác định user hoặc phân quyền sau khi chữ ký, issuer, audience và các claims bắt buộc đã qua xác minh.
 
 Nếu bạn đọc và **dùng** payload trước khi verify, kẻ tấn công có thể sửa payload tùy ý — bạn đã hành động dựa trên dữ liệu giả mạo trước khi phát hiện.
 
@@ -421,20 +269,7 @@ Nếu bạn đọc và **dùng** payload trước khi verify, kẻ tấn công c
 
 ### 8.1. Kiểm tra `exp` (Expiration Time)
 
-```diagram
-now = current_unix_timestamp()    // ví dụ: 1719305500
-exp = payload.exp                 // ví dụ: 1719306000
-clock_skew = 60                   // cho phép lệch 60 giây
-
-if now > exp + clock_skew:
-   → ❌ REJECT — token đã hết hạn
-
-Timeline:
-   ├──────────── iat ─────────── exp ──── exp+skew ──── now ────►
-   │          (issued)        (hết hạn)  (grace)
-   │                                                    │
-   │  Token hợp lệ trong khoảng này  │  grace  │  HẾT HẠN  │
-```
+Ví dụ `exp = 1719306000`, leeway 60 giây: `now = 1719306059` còn qua kiểm thời hạn, còn `now = 1719306060` bị từ chối. Không gán leeway rộng để che lỗi đồng hồ.
 
 Tại sao cần **clock skew tolerance**:
 
@@ -445,7 +280,7 @@ Tại sao cần **clock skew tolerance**:
 
 ### 8.2. Kiểm tra `nbf` (Not Before)
 
-```diagram
+```text
 now = 1719300000
 nbf = 1719302400     // token chỉ hiệu lực từ thời điểm này
 
@@ -461,7 +296,7 @@ Use case:
 
 Server kiểm tra token có phải do **đúng** auth server cấp không:
 
-```diagram
+```text
 expected_issuer = "https://auth.myapp.com"    // config cứng
 token_issuer    = payload.iss                  // từ token
 
@@ -483,7 +318,7 @@ Tại sao quan trọng:
 
 ### 8.4. Kiểm tra `aud` (Audience)
 
-```diagram
+```text
 expected_audience = "https://api.myapp.com"    // API server này
 token_audience    = payload.aud                 // từ token
 
@@ -541,21 +376,7 @@ Bước 1-6 là **stateless** — chỉ cần token + key, không cần database
 
 JWT là stateless, nhưng đôi khi cần vô hiệu hóa token trước khi hết hạn (user đổi mật khẩu, bị ban, v.v.):
 
-```diagram
-╭─────────────────────────────────────────────────────────────────────╮
-│  Revocation check:                                                  │
-│                                                                     │
-│  token.jti = "abc-123"                                              │
-│                                                                     │
-│  Kiểm tra blacklist (Redis / database):                             │
-│     SISMEMBER revoked_tokens "abc-123"                              │
-│        ├── 0 (không tìm thấy) → ✅ token chưa bị revoke             │
-│        └── 1 (tìm thấy)       → ❌ REJECT — token đã bị thu hồi     │
-│                                                                     │
-│  TTL key trong Redis = token exp - now                              │
-│  (tự cleanup khi token hết hạn)                                     │
-╰─────────────────────────────────────────────────────────────────────╯
-```
+Sau khi verify, dùng `jti` đã xác thực để tra denylist nếu policy cần. Giữ entry tới hết cửa sổ token có thể được chấp nhận, gồm leeway.
 
 ### 9.2. Context binding (nâng cao)
 
@@ -570,15 +391,7 @@ Một số hệ thống kiểm tra thêm **context** — token chỉ hợp lệ 
 
 ### 9.3. Rate limiting per-token
 
-```diagram
-Mỗi token (jti) hoặc mỗi user (sub) có rate limit riêng:
-
-   sub = "user-42"
-   INCR rate:user-42    → 151
-   if 151 > 150:
-      → 429 Too Many Requests
-      (token hợp lệ nhưng vượt rate limit)
-```
+Rate limit là policy bổ sung, không phải kiểm chữ ký. Nếu đếm theo subject, dùng danh tính đã xác thực; namespace thêm issuer khi cần. Trả `429` nếu vượt hạn mức.
 
 ---
 
@@ -615,28 +428,15 @@ revoked -> next: Không
 
 ### 11.1. Clock skew giữa các server
 
-```diagram
-Tình huống:
-   Auth server (đồng hồ đúng): cấp token lúc 10:00:00, exp = 10:05:00
-   API server (đồng hồ nhanh 3 phút): now = 10:03:00
-
-   Khi API server nhận token vừa cấp:
-      now (10:03:00) vs exp (10:05:00) → OK, nhưng...
-      Token thực tế chỉ có hiệu lực 2 phút thay vì 5 phút
-
-   Khi đồng hồ nhanh hơn exp:
-      API server now = 10:06:00 vs exp = 10:05:00 → REJECT!
-      Mặc dù token mới cấp 1 phút trước
-
-Giải pháp:
-   1. Đồng bộ thời gian bằng NTP (Network Time Protocol)
-   2. Clock skew tolerance 30-60 giây
-   3. Monitor clock drift giữa các server
-```
+| Mốc | Issuer hoặc verifier thấy gì? |
+| --- | --- |
+| Lúc cấp | Issuer 10:00, `exp` 10:05 |
+| Cùng thời điểm đó | Verifier nhanh ba phút thấy 10:03 |
+| Hai phút sau | Verifier thấy 10:05 và có thể từ chối sớm nếu không có leeway |
 
 ### 11.2. Token quá lớn bị proxy cắt
 
-```diagram
+```text
 Client gửi:
    Authorization: Bearer eyJhbGci...payload_rất_dài...signature
 
@@ -693,25 +493,10 @@ Giải pháp: signing input là **chuỗi Base64URL nguyên bản**, không ph�
 
 Best practice trong microservice:
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  Kiến trúc khuyến nghị: 2 lớp validate                         │
-│                                                                │
-│  ┌─────────────────┐                                           │
-│  │   API Gateway   │  Bước 1-4: Tách, decode header,           │
-│  │ (Kong / Envoy)  │  chọn key, verify signature               │
-│  │                 │  + check exp, iss                         │
-│  │  "Token hợp lệ" │                                           │
-│  └────────┬────────┘                                           │
-│           │ Forward request + claims (header/context)          │
-│           ▼                                                    │
-│  ┌─────────────────┐                                           │
-│  │  Backend Service│  Bước 6: Validate claims chi tiết         │
-│  │                 │  aud, roles, permissions, tenant          │
-│  │                 │  Bước 7: Revocation check (nếu cần)       │
-│  └─────────────────┘                                           │
-╰────────────────────────────────────────────────────────────────╯
-```
+| Lớp | Phạm vi kiểm |
+| --- | --- |
+| Gateway | Verify token ở biên và kiểm coarse policy |
+| Service | Xác minh caller và token/context dành cho service, rồi kiểm quyền trên tài nguyên |
 
 ---
 
@@ -852,26 +637,10 @@ SAI:  Mọi service đều accept mọi token (không check aud)
 
 ### Cheat sheet — 7 bước validate
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│              JWT VALIDATION CHEAT SHEET                            │
-│                                                                    │
-│  1. TÁCH CHUỖI: Split "." → 3 phần (header, payload, signature)    │
-│  2. DECODE HEADER: Base64URL → JSON, check alg ∈ whitelist         │
-│  3. CHỌN KEY: alg + kid → tìm key (secret hoặc public key/JWKS)    │
-│  4. VERIFY SIGNATURE: sign(header.payload, key) == sig?            │
-│     → Dùng constant-time compare!                                  │
-│  5. DECODE PAYLOAD: Base64URL → JSON claims                        │
-│  6. VALIDATE CLAIMS:                                               │
-│     • exp: now ≤ exp + skew?                                       │
-│     • nbf: now ≥ nbf - skew? (nếu có)                              │
-│     • iss: == expected_issuer?                                     │
-│     • aud: contains this_service?                                  │
-│  7. KIỂM TRA BỔ SUNG: revocation, context, rate limit              │
-│                                                                    │
-│  Bất kỳ bước nào FAIL → 401 ngay, không tiếp tục.                  │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- Kiểm định dạng, allowlist và khóa tin cậy.
+- Verify chữ ký trên đúng signing input nhận được.
+- Kiểm issuer, audience, thời hạn và profile; thực hiện kiểm thu hồi nếu policy yêu cầu.
+- Phân quyền trước khi chạy handler.
 
 ### 3 nguyên tắc
 

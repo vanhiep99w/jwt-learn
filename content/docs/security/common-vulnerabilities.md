@@ -52,17 +52,7 @@ Nếu verifier "tin alg trong header" và thấy none → BỎ QUA kiểm chữ 
    ⇒ attacker giả bất kỳ ai, bất kỳ role nào, không cần khóa.
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  GỐC RỄ: verifier để HEADER (do attacker điền) quyết định CÓ verify hay không│
-│     "alg do bên gửi chọn" = "để kẻ tấn công tự chọn luật chơi"              │
-│                                                                             │
-│  VÁ:                                                                        │
-│   • allowlist thuật toán phía verifier: chỉ chấp nhận vd ['RS256']          │
-│   • KHÔNG bao giờ để alg=none qua (trừ khi bạn THỰC SỰ hiểu vì sao cần)      │
-│   • truyền key + alg kỳ vọng vào hàm verify, không đọc alg từ token để quyết │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Cấu hình verifier để chỉ nhận profile đã ký với thuật toán và key type được phép. Kiểm token không ký bị từ chối và không tới handler.
 
 ```javascript
 // SAI — để token tự khai alg
@@ -104,15 +94,9 @@ SAU KHI có secret, attacker tự ký token tùy ý:
    → token HỢP LỆ hoàn toàn với verifier → leo quyền/mạo danh
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  VÁ secret yếu:                                                            │
-│   • secret ≥ 256-bit NGẪU NHIÊN (vd randomBytes(32)), KHÔNG phải từ/cụm từ  │
-│   • không commit secret vào code/repo; nạp từ secret manager               │
-│   • cân nhắc chuyển sang RS256/ES256 (bất đối xứng) cho hệ phân tán:        │
-│     verifier chỉ có PUBLIC key → dù lộ cũng không ký giả được               │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- Sinh shared secret entropy cao; với HS256 dùng ít nhất 32 byte ngẫu nhiên.
+- Nạp secret từ nguồn quản lý phù hợp và giới hạn bên nào được đọc.
+- Diễn tập xoay khóa và không để secret trong code, repo hoặc log.
 
 > [!NOTE]
 > Brute-force HMAC là **offline** — không rate-limit nào ở server chặn được, vì attacker thử trên máy mình. Phòng thủ duy nhất là entropy của secret: 256-bit ngẫu nhiên khiến không gian khóa (2²⁵⁶) lớn tới mức brute-force bất khả thi. Chi tiết HMAC ở [Chữ ký số — Deep Dive](/internals/signature-deep-dive/).
@@ -220,16 +204,7 @@ Verifier đúng — ghim cả hai:
 (c) COMMAND INJECTION — hiếm, nếu kid nhét vào lệnh shell.
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  VÁ kid injection:                                                         │
-│   • coi kid là DỮ LIỆU KHÔNG TIN CẬY (attacker điền) → KHÔNG dùng trực tiếp │
-│     làm đường dẫn file / chuỗi SQL / lệnh                                   │
-│   • allowlist: kid phải khớp tập id khóa ĐÃ BIẾT (vd map cứng kid→key)      │
-│   • tra khóa qua truy vấn THAM SỐ HÓA (prepared statement), không nối chuỗi │
-│   • chuẩn hóa & ràng buộc định dạng kid (vd chỉ [A-Za-z0-9._-])             │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Coi `kid` là dữ liệu chưa tin cậy: chỉ tra trong map hoặc key set đã cấu hình. Không dùng giá trị này làm đường dẫn, truy vấn được nối chuỗi hoặc đối số lệnh.
 
 > [!WARNING]
 > `kid` là **đầu vào do kẻ tấn công kiểm soát** (nằm trong header token). Mọi nguyên tắc chống injection (đừng tin input, tham số hóa, allowlist) áp dụng y như với input người dùng khác. Đừng bao giờ `readFile(kid)` hay `"... WHERE kid='" + kid + "'"`.
@@ -253,15 +228,7 @@ Các header `jku` (JWK Set URL), `x5u` (X.509 URL), `jwk` (khóa nhúng thẳng)
 (c) x5u — tương tự, trỏ tới chứng chỉ X.509 của attacker.
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  VÁ:                                                                        │
-│   • KHÔNG tin jwk/jku/x5u trong header để chọn khóa verify                  │
-│   • khóa verify phải đến từ NGUỒN TIN CẬY cấu hình sẵn phía server          │
-│     (JWKS endpoint của ĐÚNG issuer, ghim cứng), không từ token              │
-│   • nếu buộc dùng jku: allowlist domain (chỉ host issuer hợp lệ)            │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Chỉ lấy khóa từ nguồn được ràng buộc với issuer tin cậy. Đừng tự động tin key hoặc URL trong `jwk`, `jku` và `x5u` của token.
 
 > [!IMPORTANT]
 > Nguyên tắc chung của cả §7–§8: **token KHÔNG được tự quyết định nó verify bằng khóa nào.** Verifier giữ quyền chọn khóa (từ cấu hình/JWKS tin cậy). Cho token tự chỉ khóa = cho kẻ tấn công mang khóa của chính mình. Chi tiết và CVE thực tế ở [Algorithm Confusion — Deep Dive](/security/algorithm-confusion/).
@@ -399,29 +366,7 @@ grep -rn "algorithms" src/                           # verify có allowlist alg 
 
 Các lỗ hổng ở bài này không phải lý thuyết — chúng đã thành CVE thật trong các thư viện JWT lớn:
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  alg:none (cả họ "none bypass")                                            │
-│     Nhiều thư viện JWT (2015, Auth0 cảnh báo) chấp nhận alg:none khi gọi    │
-│     verify mà không truyền alg kỳ vọng → giả token tùy ý.                   │
-│     BÀI HỌC: luôn truyền algorithms allowlist; đừng để lib "tự đoán" alg.   │
-│                                                                             │
-│  RS256 → HS256 confusion (CVE-2016-5431, CVE-2016-10555 và nhiều bản khác) │
-│     Lib dùng CÙNG một hàm verify cho cả HMAC lẫn RSA → attacker đổi alg     │
-│     sang HS256 và ký HMAC bằng PUBLIC key (ai cũng biết) → token "hợp lệ".  │
-│     BÀI HỌC: tách key theo alg; allowlist đúng một họ alg cho mỗi key.      │
-│                                                                             │
-│  kid path traversal / injection                                            │
-│     kid dùng làm đường dẫn file/khóa DB không khử trùng → đọc /dev/null     │
-│     hay file đoán-được làm khóa HMAC → giả token.                           │
-│     BÀI HỌC: kid là input không tin cậy → allowlist + tham số hóa.         │
-│                                                                             │
-│  jwk/jku header injection (nhiều thư viện & cấu hình OIDC)                  │
-│     verifier tin khóa nhúng trong header / URL trong token → dùng khóa      │
-│     của attacker để verify → bypass hoàn toàn.                              │
-│     BÀI HỌC: khóa verify CHỈ từ nguồn tin cậy cấu hình sẵn.                 │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Bài học từ các CVE: cập nhật thư viện, khóa policy thuật toán và key source trong cấu hình, và có negative tests cho token không phù hợp. Xem advisory của thư viện để biết phiên bản nào bị ảnh hưởng.
 
 ```
 ĐIỂM CHUNG CỦA TẤT CẢ CVE TRÊN:
@@ -456,19 +401,17 @@ Các lỗ hổng ở bài này không phải lý thuyết — chúng đã thành
 
 ## 15. Checklist verifier an toàn
 
-```
-□ algorithms: [...] — ALLOWLIST cố định, KHÔNG đọc alg từ token để quyết
-□ Từ chối alg:none (allowlist tự lo việc này)
-□ Khóa verify từ NGUỒN TIN CẬY cấu hình sẵn (không từ jwk/jku/x5u trong header)
-□ kid: tra qua allowlist / prepared statement, không readFile/nối chuỗi SQL
-□ verify chữ ký (KHÔNG chỉ decode) cho MỌI quyết định phân quyền
-□ Bắt buộc & kiểm exp (+leeway), kiểm nbf nếu có
-□ Ghim issuer (iss) và audience (aud) = chính dịch vụ này
-□ Validate SCHEMA claim sau verify (kiểu + ràng buộc; aud có thể là mảng)
-□ TLS bắt buộc; token ở Authorization header, KHÔNG ở URL; không log token
-□ Giới hạn kích thước token; cache JWKS + cooldown
-□ Secret HMAC ≥256-bit ngẫu nhiên (hoặc dùng RS256/ES256)
-```
+- [ ] algorithms: [...] — ALLOWLIST cố định, KHÔNG đọc alg từ token để quyết
+- [ ] Từ chối alg:none (allowlist tự lo việc này)
+- [ ] Khóa verify từ NGUỒN TIN CẬY cấu hình sẵn (không từ jwk/jku/x5u trong header)
+- [ ] kid: tra qua allowlist / prepared statement, không readFile/nối chuỗi SQL
+- [ ] verify chữ ký (KHÔNG chỉ decode) cho MỌI quyết định phân quyền
+- [ ] Bắt buộc & kiểm exp (+leeway), kiểm nbf nếu có
+- [ ] Ghim issuer (iss) và audience (aud) = chính dịch vụ này
+- [ ] Validate SCHEMA claim sau verify (kiểu + ràng buộc; aud có thể là mảng)
+- [ ] TLS bắt buộc; token ở Authorization header, KHÔNG ở URL; không log token
+- [ ] Giới hạn kích thước token; cache JWKS + cooldown
+- [ ] Secret HMAC ≥256-bit ngẫu nhiên (hoặc dùng RS256/ES256)
 
 > [!TIP]
 > Dùng checklist này khi review code verify hoặc cấu hình API gateway. Phần lớn lỗ hổng ở bài này được chặn chỉ bằng hai dòng: `algorithms: ['RS256']` + `{ issuer, audience }`, cộng với "luôn `verify` không `decode`". Đó là 80% giá trị phòng thủ với 20% công sức.
@@ -477,26 +420,9 @@ Các lỗ hổng ở bài này không phải lý thuyết — chúng đã thành
 
 ## 16. Tóm tắt — Cheat sheet
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│  LỖ HỔNG JWT = 2 nhóm:                                                     │
-│    A. GIẢ token   → alg:none, secret yếu, confusion, kid/jku inj, ko verify│
-│    B. DÙNG SAI    → bỏ exp/nbf/aud/iss, claim/type confusion, replay       │
-│                                                                            │
-│  GỐC RỄ lặp lại:                                                          │
-│    • để TOKEN (attacker điền) quyết định alg/khóa → allowlist phía verifier│
-│    • decode ≠ verify → luôn verify trước khi authz                        │
-│    • verify là NHIỀU CỔNG (ký + alg + exp + aud + iss), bỏ 1 = lỗ hổng     │
-│    • payload base64url = công khai → đừng nhét bí mật                      │
-│    • kid/jku/x5u/jwk = input không tin cậy → đừng tin để chọn khóa         │
-│                                                                            │
-│  ĐỊNH LƯỢNG: secret "secret" crack sau 6 thử/0.14ms; GPU vài TỶ HMAC/s     │
-│    ⇒ secret PHẢI ≥256-bit ngẫu nhiên                                      │
-│                                                                            │
-│  80/20: algorithms:['RS256'] + {issuer,audience} + luôn verify            │
-│         chặn phần lớn lỗ hổng.                                            │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+- Xác minh chữ ký, allowlist thuật toán và nguồn khóa.
+- Chặn token sai issuer, audience, loại hoặc thời hạn.
+- Tách xác thực khỏi phân quyền; bảo vệ nơi lưu, thu hồi và log.
 
 **3 nguyên tắc xương sống:**
 

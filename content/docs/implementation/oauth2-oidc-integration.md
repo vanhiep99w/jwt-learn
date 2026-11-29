@@ -43,23 +43,12 @@ Ba tháng sau, "module auth" vẫn chiếm phần lớn thời gian của 2 back
 
 ## 2. Tổng quan: OAuth2 + OIDC là gì
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────────╮
-│                HỆ SINH THÁI XÁC THỰC HIỆN ĐẠI (TÓM TẮT)                  │
-│                                                                          │
-│   OAuth 2.0            "Tôi cho phép app X truy cập tài nguyên Y         │
-│   (ủy quyền)            thay tôi"  →  cấp ACCESS TOKEN                   │
-│                                                                          │
-│   OpenID Connect       "Tôi là ai?"  →  cấp ID TOKEN (chứng minh danh    │
-│   (OIDC, lớp trên)      tính), mở rộng OAuth2 bằng login + userinfo      │
-│                                                                          │
-│   Provider (IdP)       Auth0, Keycloak, Cognito, Okta, Google, Azure AD  │
-│   = máy chủ trung tâm   — chạy giao thức trên, bạn chỉ tích hợp          │
-│                                                                          │
-│   Bạn (Relying Party)  Frontend (SPA/mobile) + Backend API               │
-│                          — chỉ gọi endpoint của provider, verify token   │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+| Vai trò | Trách nhiệm |
+| --- | --- |
+| OAuth 2.0 | Ủy quyền truy cập tài nguyên; access token dành cho resource API |
+| OpenID Connect | Thêm lớp xác thực; ID token là kết quả đăng nhập mà client xác minh |
+| Identity Provider | Cấp token và công bố metadata giao thức |
+| Relying Party / Client | Khởi tạo luồng, đối chiếu callback và xác minh ID token |
 
 OAuth2 ra đời trước để giải bài toán **ủy quyền** (delegated authorization): "tôi muốn app Photo Printer đọc ảnh của tôi trên Google Photos, nhưng không muốn đưa mật khẩu Google cho nó". OIDC được xây **lên trên** OAuth2 để thêm **xác thực** (authentication): "người vừa đăng nhập vào app của tôi thực sự là alice@example.com". Hầu hết app hiện đại dùng **cả hai cùng lúc** — và gọi chung là "đăng nhập bằng OAuth2/OIDC".
 
@@ -69,16 +58,7 @@ OAuth2 ra đời trước để giải bài toán **ủy quyền** (delegated au
 
 Một nhầm lẫn kinh điển: **dùng OAuth2 (không có OIDC) để đăng nhập thì KHÔNG AN TOÀN**.
 
-```diagram
-NHẦM LẪN NGUY HIỂM:
-  "Access token cho API = người dùng đã đăng nhập"
-  → SAI. Access token chỉ nói "token này được phép gọi API",
-    KHÔNG nói "ai là người đã đăng nhập" một cách xác thực được.
-
-OIDC sửa điều đó bằng ID TOKEN:
-  một JWT do provider ký, chứa sub (ai), iss (provider nào),
-  aud (app nào), exp (khi nào hết hạn) → CHỨNG MINH danh tính.
-```
+Ứng dụng xác minh đăng nhập bằng ID token theo policy của OIDC client. API kiểm access token theo policy của resource server. Hai loại token không thay thế nhau.
 
 | Khía cạnh | OAuth2 (riêng) | OpenID Connect |
 |-----------|----------------|----------------|
@@ -114,25 +94,11 @@ OIDC sửa điều đó bằng ID TOKEN:
   }}
 />
 
-```diagram
-┌─────────────────────────────────────────────────────────────────────────┐
-│  AI NHẬN TOKEN NÀO?  (quan trọng — nhầm là lỗ hổng)                     │
-│                                                                         │
-│  ACCESS TOKEN   →  gửi tới API:   Authorization: Bearer <access>        │
-│                   AI verify?       backend API                          │
-│                   để làm gì?       "token này được phép gọi API X"      │
-│                                                                         │
-│  REFRESH TOKEN  →  gửi tới PROVIDER: POST /oauth/token                  │
-│                   AI verify?       provider (Auth0/Keycloak/...)        │
-│                   để làm gì?       "cấp cho tôi access mới"             │
-│                   ⚠ KHÔNG gửi cho API của bạn                           │
-│                                                                         │
-│  ID TOKEN       →  dùng tại CLIENT: đọc sub, email, tên → hiển thị UI   │
-│                   AI verify?       chính client (verify chữ ký provider)│
-│                   để làm gì?       "người đăng nhập là alice"           │
-│                   ⚠ KHÔNG gửi cho API — API dùng access token           │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+| Token | Gửi tới đâu? | Dùng để làm gì? |
+| --- | --- | --- |
+| Access | Resource API, ví dụ qua `Authorization: Bearer …` | Gọi API theo quyền đã cấp |
+| Refresh | Token endpoint của issuer, không gửi cho API | Xin access token mới |
+| ID | OIDC client, không gửi thay access token | Xác minh kết quả đăng nhập |
 
 > [!IMPORTANT]
 > Lỗi phổ biến: **gửi ID token cho API** (API dùng ID token để phân quyền), hoặc **dùng access token để biết user là ai mà không verify `sub`/`aud`**. ID token dành cho client, access token dành cho API — đừng trộn. Xem chi tiết từng claim ở [Audience, Issuer & Subject](/internals/audience-issuer-subject/) và vòng đời ở [Access vs Refresh Token](/lifecycle/access-token-vs-refresh-token/).
@@ -234,13 +200,9 @@ GET https://accounts.google.com/.well-known/openid-configuration
 }
 ```
 
-```diagram
-VÌ SAO QUAN TRỌNG?
-  - Không hardcode endpoint → đổi provider chỉ cần đổi 1 URL issuer
-  - jwks_uri → API tải khóa công khai để verify ID/access token
-  - *_supported → biết provider có hỗ trợ refresh, PKCE, SAML... trước khi code
-  - Thư viện (next-auth, oauth4webapi) tự đọc file này → config tối thiểu
-```
+- Dùng metadata của issuer đã tin cậy để tìm endpoint và kiểm issuer trả về.
+- Dùng `jwks_uri` cho khóa verify theo profile của ID token hoặc access token JWT tương ứng.
+- Kiểm tính năng mà provider công bố, ví dụ `code_challenge_methods_supported`; không giả định mọi provider hỗ trợ như nhau.
 
 > [!TIP]
 > Hãy mở thử `.well-known/openid-configuration` của provider bạn định dùng (Google, Auth0, Keycloak) — đó là "bảng kê năng lực" của nó. Nếu thiếu `revocation_endpoint` thì không logout chủ động được; thiếu PKCE trong `code_challenge_methods_supported` thì provider cũ, cân nhắc đổi.
@@ -251,15 +213,10 @@ VÌ SAO QUAN TRỌNG?
 
 Hai khái niệm hay lẫn — một cái là **yêu cầu**, một cái là **được cấp**.
 
-```diagram
-SCOPE          =  những gì APP YÊU CẦU truy cập (lúc xin token)
-                 vd: "openid email profile orders:read"
-                 →  chuỗi permission, viết tay trong request
-
-CLAIM          =  những gì PROVIDER CẤP thực tế (nằm trong token)
-                 vd: { "sub": "alice", "email": "a@x.com", "scope": "..." }
-                 →  dữ liệu thực tế token mang, provider quyết định
-```
+| Khái niệm | Ví dụ | Đọc khi nào? |
+| --- | --- | --- |
+| Scope | `openid`, `orders:read` | Client xin quyền; API đối chiếu quyền thực tế được cấp cho access token |
+| Claim | `sub`, `iss`, `aud`, `exp` | Verifier dùng các thuộc tính trong token sau khi kiểm tra theo profile |
 
 | | Scope | Claim |
 |---|-------|-------|
@@ -312,20 +269,7 @@ Ví dụ: app xin scope `email`, nhưng user **từ chối consent** → token �
 | TV, console, IoT | ❌ | ✅ (nhập code trên điện thoại) | **Device Code** |
 | Gia hạn access hết hạn | — | — | **Refresh Token** (kèm flow trên) |
 
-```diagram
-QUYẾT ĐỊNH NHANH:
-  có người dùng?
-    │
-    ├─ CÓ → client giữ được bí mật?
-    │        ├─ CÓ (backend SSR)  → Authorization Code
-    │        └─ KHÔNG (SPA/mobile)→ Authorization Code + PKCE
-    │
-    └─ KHÔNG (machine) → Client Credentials
-
-  thiết bị không nhập được? (TV/IoT) → Device Code
-
-  access hết hạn? → luôn dùng Refresh Token kèm flow trên
-```
+Bắt đầu từ bảng trên: người dùng đăng nhập thì dùng Authorization Code + PKCE; tác vụ chỉ đại diện chính service thì dùng Client Credentials. Khả năng giữ bí mật quyết định cách xác thực client, không thay thế PKCE.
 
 ---
 
@@ -356,43 +300,10 @@ api."Kiểm token dành cho API và quyền cần thiết"
 api -> app: "Dữ liệu user" {style.stroke-dash: 4}
 ```
 
-```diagram
-CHI TIẾT CÁC BƯỚC:
-
-[Chuẩn bị] CLIENT sinh:
-    code_verifier = random 43-128 ký tự
-    code_challenge = BASE64URL(SHA256(code_verifier))   ← gửi đi
-    (giữ verifier bí mật, chỉ dùng ở bước đổi token)
-
-[Xin code] (qua trình duyệt, redirect):
-    GET /authorize?
-        response_type=code
-        &client_id=my-app
-        &redirect_uri=https://app.com/callback
-        &scope=openid profile email
-        &state=<random>            ← đối chiếu lúc callback
-        &nonce=<random>            ← đối chiếu trong ID token
-        &code_challenge=<hash>
-        &code_challenge_method=S256
-
-[Đăng nhập] USER ĐĂNG NHẬP tại provider:
-    - client KHÔNG bao giờ thấy mật khẩu
-    - provider hiện consent: "App X muốn đọc email của bạn — OK?"
-    - redirect về callback kèm ?code=... (ngắn hạn ~10p)
-
-[Đổi code] CLIENT POST trực tiếp đến token endpoint:
-    POST /token
-        grant_type=authorization_code
-        &code=<code từ callback>
-        &redirect_uri=<giống bước xin>
-        &client_id=my-app
-        &code_verifier=<gốc cho lượt đăng nhập này>
-    → provider hash verifier, so với challenge lúc xin → khớp mới cấp token
-
-[Kiểm token] CLIENT verify ID token:
-    - tải JWKS từ jwks_uri ( discovery)
-    - verify chữ ký RS256, kiểm iss, aud (=client_id), exp, nonce
-```
+- **Chuẩn bị:** tạo `state`, `nonce` và PKCE verifier riêng cho mỗi lượt. Với S256, challenge là Base64URL của SHA-256 trên verifier.
+- **Xin code:** gửi `response_type=code`, `client_id`, `redirect_uri`, scope `openid`, `state`, `nonce`, challenge và `code_challenge_method=S256` đến authorization endpoint.
+- **Đổi code:** đối chiếu `state` ở callback. Gửi code, verifier, và `redirect_uri` tương ứng tới token endpoint; xác thực client nếu là confidential client.
+- **Xác minh:** OIDC client kiểm ID token theo metadata và policy, gồm issuer, audience, expiry và nonce đã gửi. API nhận access token, không nhận ID token thay thế.
 
 > [!TIP]
 > Đây chỉ là **sơ đồ giao thức**. Code PKCE, lưu verifier, silent refresh, xử lý multi-tab — triển khai chi tiết ở [SPA & Mobile Auth](/implementation/spa-and-mobile-auth/). Phiên bản machine-to-machine (Client Credentials) + token exchange cho microservices ở [Microservices Auth](/implementation/microservices-auth/).
@@ -454,45 +365,9 @@ Cả hai. Bạn dùng OIDC để biết "người này là ai" (ID token) + OAut
 
 ## 12. Cheat sheet
 
-```diagram
-CHỌN FLOW:
-  SPA / mobile / desktop    → Authorization Code + PKCE
-  Web SSR có backend        → Authorization Code
-  Service → Service         → Client Credentials
-  TV / IoT                  → Device Code
-  Gia hạn access hết hạn    → Refresh Token (kèm flow trên)
-  ⚠ TRÁNH: Password, Implicit (deprecated)
-
-BA TOKEN — AI NHẬN:
-  access  → API       (Authorization: Bearer <access>)
-  refresh → Provider  (POST /token để lấy access mới) — KHÔNG gửi cho API
-  id      → Client    (đọc sub/email/name cho UI)     — KHÔNG gửi cho API
-
-DISCOVERY:
-  GET /.well-known/openid-configuration
-  → endpoint, jwks_uri, *_supported — không hardcode
-
-SCOPE vs CLAIM:
-  scope  = app YÊU CẦU (openid email orders:read)
-  claim  = provider CẤP thực tế trong token (sub, email, name)
-  → luôn đọc claim trong token, đừng tin scope đã xin
-
-VERIFY ID TOKEN (BẮT BUỘC):
-  □ chữ ký RS256 (JWKS từ jwks_uri)
-  □ iss = provider issuer
-  □ aud = client_id của bạn
-  □ exp chưa hết
-  □ nonce khớp giá trị sinh lúc xin
-
-OAUTH BẢO MẬT:
-  □ PKCE cho mọi client công khai (SPA/mobile)
-  □ state random + kiểm khớp (chống login CSRF)
-  □ nonce khi xin ID token
-  □ redirect_uri whitelist chính xác (không wildcard)
-  □ token qua POST body, KHÔNG qua URL
-  □ access ngắn (5–15p), refresh dài + rotation
-  □ KHÔNG localStorage cho token nào
-```
+- **Đăng nhập tương tác:** Authorization Code + PKCE; confidential client còn xác thực client.
+- **Machine-to-machine:** Client Credentials với audience và scope vừa đủ.
+- **Giữ ranh giới:** kiểm ID token ở client, dùng access token cho API, chỉ gửi refresh token tới token endpoint.
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Đăng nhập = OIDC (ID token cho client), gọi API = OAuth2 (access token cho API), gia hạn = refresh token cho provider. Mọi app có user dùng Authorization Code + PKCE; mọi service dùng Client Credentials; đừng tự build auth, dùng provider + discovery.</b>

@@ -28,19 +28,11 @@ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciIsImV4cCI
 
 Trông như một mớ ký tự vô nghĩa. Nhưng thực ra nó giống **một phong bì thư được đóng dấu sáp** — và cả phong bì đó chỉ trả lời **ba câu hỏi**:
 
-```diagram
-   ┌─────────────────────────────────────────────────────────┐
-   │                  MỘT JWT = MỘT PHONG BÌ                 │
-   │                                                         │
-   │   ① Phong bì ghi:    "Đóng dấu bằng sáp đỏ (HS256)"    │  ← HEADER
-   │   ② Bên trong:       "Tôi là user 123, quyền user"     │  ← PAYLOAD
-   │   ③ Nắp phong bì:    dấu sáp đỏ của người gửi          │  ← SIGNATURE
-   │                                                         │
-   │   Câu hỏi 1: Phong bì này được đóng kiểu gì?            │
-   │   Câu hỏi 2: Nội dung bên trong nói gì?                 │
-   │   Câu hỏi 3: Có ai đã lén mở và sửa bên trong không?    │
-   └─────────────────────────────────────────────────────────┘
-```
+| Phần của phong bì | Trong JWS |
+| --- | --- |
+| Dòng metadata bên ngoài | Header: `alg`, `kid` và các field theo profile |
+| Nội dung thư | Payload: claims |
+| Dấu xác thực | Signature hoặc MAC: kiểm toàn vẹn bằng khóa phù hợp |
 
 Đó chính là Header, Payload và Signature — ba phần của JWT, chia bằng **hai dấu chấm**. Mỗi phần trả lời đúng **một** trong ba câu hỏi trên. Bạn chỉ cần nhớ ánh xạ này là hiểu được mọi JWT trên đời:
 
@@ -69,12 +61,8 @@ Header.Payload.Signature
 
 Hai dấu chấm `.` chia chuỗi thành đúng ba mảnh. Quy tắc này cố định — không phải quy ước đẹp đẽ mà là **yêu cầu kỹ thuật** của [JWS Compact (RFC 7515)](https://www.rfc-editor.org/rfc/rfc7515#section-3.1):
 
-```diagram
-  eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9   ← Phần 1 (Header)
-  .
-   eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9   ← Phần 2 (Payload)
-  .
-   kq3F...w5c                             ← Phần 3 (Signature)
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9.kq3F…w5c
 ```
 
 <Callout title="Đếm dấu chấm để nhận biết JWT">
@@ -85,17 +73,10 @@ Khi debug, **2 dấu chấm** gợi ý JWS Compact, **4 dấu chấm** gợi ý 
 
 Đừng bị mớ ký tự `eyJ...` đánh lừa. Hai phần đầu (Header và Payload) thực chất chỉ là **JSON bình thường, được encode base64url** để an toàn khi truyền trong URL/header:
 
-```diagram
-   Header (JSON gốc)                        Payload (JSON gốc)
-   ┌─────────────────────────┐              ┌─────────────────────────────────┐
-   │ {                       │              │ {                               │
-   │   "alg": "HS256",       │  ──encode──▶ │   "sub": "123",                 │
-   │   "typ": "JWT"          │   base64url  │   "role": "user",               │
-   │ }                       │              │   "exp": 1735689600             │
-   └─────────────────────────┘              │ }                               │
-        = eyJhbGci...IkpXVCJ9               └─────────────────────────────────┘
-                                                  = eyJzdWIi...J9
-```
+| Phần | JSON minh họa |
+| --- | --- |
+| Header | `{"alg":"HS256","typ":"JWT"}` |
+| Payload | `{"sub":"123","role":"user","exp":1735689600}` |
 
 Bạn có thể decode ngược lại JSON trong 1 giây — paste lên jwt.io là thấy ngay. Encode **không phải mã hoá**. Encode chỉ là cách viết lại dữ liệu sao cho **không chứa ký tự gây rối** (`+`, `/`, `=`) khi đi trong URL hoặc HTTP header.
 
@@ -140,17 +121,7 @@ Hiểu bằng lời đời thường: *"Tôi là một JWT, và tôi được k�
 
 Đây là điểm **rất dễ bỏ qua** và là nguồn gốc của cả họ lỗ hổng JWT: **thuật toán ghi trong Header do người tạo token tự khai**. Tức là cái phong bì **tự viết ngoài vỏ** *"tôi được đóng dấu bằng sáp đỏ"* — và nếu server **tin lời phong bì nói** mà không kiểm tra thật, kẻ tấn công chỉ cần đổi chữ trên vỏ phong bì.
 
-```diagram
-   Kẻ tấn công đổi Header:
-   ┌────────────────────────┐        ┌────────────────────────┐
-   │ { "alg": "RS256" }     │  ───▶  │ { "alg": "none" }      │
-   │ ("tôi ký bằng RSA")    │        │ ("tôi KHÔNG ký đâu")   │
-   └────────────────────────┘        └────────────────────────┘
-            │                                  │
-            ▼                                  ▼
-   Server: "À RSA, lấy public           Server (BUG): "À alg:none,
-   key ra verify..."                     bỏ qua chữ ký nhé..."  ← 💀
-```
+Verifier xem header là đầu vào chưa tin cậy. Đọc `alg` và `kid` để đối chiếu policy, không dùng chúng để tự mở rộng thuật toán hoặc nguồn khóa.
 
 Lỗi kinh điển `alg: none` chính là vậy: kẻ tấn công sửa Header thành *"không cần kiểm tra chữ ký"*, xoá luôn phần Signature, và nếu server tin Header mù quáng → chấp nhận mọi token giả. Toàn bộ family lỗi **Algorithm Confusion** đều bắt nguồn từ việc tin Header.
 
@@ -202,15 +173,7 @@ Chi tiết từng claim nằm ở [time-based-claims](/internals/time-based-clai
 Payload chỉ được **encode** (base64url), không được **encrypt**. Bất kỳ ai cầm token — dù là kẻ tấn công bắt được trên đường truyền — đều decode ra JSON rõ ràng trong 1 giây. **Tuyệt đối không nhét secret, mật khẩu, thông tin nhạy cảm (PII) vào payload.**
 </Callout>
 
-```diagram
-   Bạn tưởng:                          Thực tế:
-   ┌────────────────────┐              ┌────────────────────┐
-   │ Payload đã "giấu"  │              │ Payload ai cũng    │
-   │ thông tin rồi!     │     ≠        │ đọc được bằng mắt  │
-   │ (giống mã hoá)     │              │ thường, chỉ cần    │
-   └────────────────────┘              │ paste lên jwt.io   │
-                                       └────────────────────┘
-```
+Payload Base64URL không giấu nội dung. Bất kỳ ai có JWS đều có thể decode, vì vậy không nhúng secret hoặc thông tin cá nhân không cần thiết.
 
 Hãy nghĩ payload như **mặt trước của phong bì** — dòng địa chỉ ghi rõ ràng ngoài vỏ, không giấu giếm gì cả. Bất kỳ ai cầm phong bì đều đọc được. Nếu muốn **giấu** nội dung bên trong (mã hoá thật), phải dùng **JWE** (JSON Web Encryption) — dạng token 5 phần, không phải JWT thường. Xem: [jwe-encrypted-token](/cryptography/jwe-encrypted-token/).
 
@@ -218,17 +181,7 @@ Hãy nghĩ payload như **mặt trước của phong bì** — dòng địa ch�
 
 Đây là sự phân biệt quan trọng nhất về **thứ tự niềm tin**:
 
-```diagram
-   SAI:                           ĐÚNG:
-   ┌───────────────────┐          ┌───────────────────┐
-   │ 1. Đọc payload    │          │ 1. Verify chữ ký  │
-   │ 2. Tin payload    │   ──▶    │ 2. Nếu OK,        │
-   │ 3. (quên chữ ký)  │          │    MỚI tin payload│
-   └───────────────────┘          └───────────────────┘
-   → kẻ tấn công sửa            → token giả bị reject
-     role: admin, vào thẳng       ngay từ bước 1
-     admin panel  💀
-```
+Thư viện có thể parse để phục vụ xác minh, nhưng đừng **dùng claims làm căn cứ** trước khi chữ ký và các kiểm tra ngữ cảnh đạt.
 
 Payload nói gì cũng được — cho đến khi **con dấu (Signature) xác nhận** rằng chưa ai sửa payload, thì payload mới đáng tin. Đó là lý do trong luồng validate, bước verify chữ ký luôn chạy **trước** bước đọc claims.
 
@@ -245,11 +198,11 @@ Signature là phần **quan trọng nhất** nhưng lại là phần **khó hi�
 
 Trong ba câu hỏi của phong bì:
 
-```diagram
-   ① Đóng dấu kiểu gì?     → Header trả lời
-   ② Nội dung là gì?       → Payload trả lời
-   ③ Có bị giả không?      → Signature trả lời  ★ CỐT LÕI
-```
+| Câu hỏi | Phần trả lời |
+| --- | --- |
+| Định dạng và metadata gì? | Header |
+| Claim nào được cấp? | Payload |
+| Bytes có khớp bằng chứng xác thực không? | Signature hoặc MAC |
 
 Signature trả lời câu hỏi số 3, và **chỉ câu hỏi số 3**. Nó không mã hoá, không giấu nội dung, không mang thông tin user — nó chỉ là **bằng chứng toán học** rằng Header và Payload đi kèm chính là bản gốc do người giữ khóa tạo ra, chưa bị thay đổi dù chỉ một bit.
 
@@ -257,22 +210,7 @@ Signature trả lời câu hỏi số 3, và **chỉ câu hỏi số 3**. Nó kh
 
 Bạn không cần hiểu toán để nắm ý. Hãy nghĩ Signature như **con dấu sáp** được đổ lên nắp phong bì:
 
-```diagram
-   Bước 1: Người gửi bóp lá thư (Header + Payload) thành một mảnh
-   Bước 2: Nhúng vào sáp đặc (khóa bí mật K)
-   Bước 3: Đổ sáp đó lên nắp phong bì  →  tạo thành con dấu
-
-   ┌──────────────────────────────────────────────────┐
-   │  Phong bì:    [Header][Payload]                  │
-   │  Nắp phong bì:  ●●● (con dấu sáp đỏ = Signature) │
-   └──────────────────────────────────────────────────┘
-
-   Người nhận kiểm tra:
-   - Bóp lại lá thư cùng cách  →  ra cùng một mảnh
-   - So sánh với con dấu trên nắp
-   - Khớp  →  thư chưa bị ai đụng vào  ✅
-   - Khác  →  ai đó đã lén mở và sửa  ❌
-```
+Issuer tạo chữ ký trên hai phần Base64URL. Verifier dùng khóa tương ứng để kiểm chữ ký trên chính hai phần nhận được. Ẩn dụ con dấu dừng ở đó: JWS không ngăn người khác đọc hoặc chép token.
 
 Điểm mấu chốt: **khóa bí mật K** là thứ duy nhất có thể tạo ra con dấu đúng. Kẻ tấn công biết hết thuật toán, biết cả Header và Payload, nhưng **không có K** thì không thể đúc lại được con dấu giống hệt. Đó là toàn bộ cơ chế an toàn.
 
@@ -289,14 +227,7 @@ So sánh chi tiết từng thuật toán: [hmac-vs-rsa-vs-ecdsa](/cryptography/h
 
 Con dấu sáp có một đặc tính toán học: nó được tính từ **toàn bộ** nội dung Header + Payload. Đổi đúng một ký tự — ví dụ `"role":"user"` thành `"role":"admin"` — là con dấu cũ lập tức **không khớp nữa**.
 
-```diagram
-   Payload gốc:        { "role": "user" }
-   Con dấu (sig):      kq3F...w5c   ✅ khớp
-
-   Kẻ tấn công sửa:    { "role": "admin" }
-   Đóng lại dấu cũ:    kq3F...w5c   ❌ KHÔNG khớp nữa
-                       └─ server bóp lại ra chữ khác → reject
-```
+Nếu `role` đổi mà chữ ký không đổi, signing input không còn khớp. Verifier phải từ chối trước khi xem role có cho phép hành động hay không.
 
 Đó là hiệu ứng **avalanche** của hàm băm: đổi 1 bit đầu vào, đầu ra đổi hoàn toàn. Đây là lý do payload **đọc được nhưng không sửa được** — và là ranh giới sống còn giữa "JWT an toàn" và "JWT vô dụng".
 
@@ -317,7 +248,7 @@ Hiểu từng phần thôi chưa đủ. Sức mạnh của JWT nằm ở chỗ *
 
 Công thức (đã đơn giản hoá):
 
-```diagram
+```text
    SigningInput = base64url(Header) + "." + base64url(Payload)
    Signature    = SIGN( khóa bí mật, SigningInput )
    Token        = SigningInput + "." + base64url(Signature)
@@ -333,15 +264,7 @@ Công thức (đã đơn giản hoá):
 
 Một hệ quả rất quan trọng khi hiểu sâu: bạn **không thể** lấy Signature của token A rồi ghép vào Header+Payload của token B. Mỗi Signature chỉ "khớp" đúng một cặp Header-Payload duy nhất.
 
-```diagram
-   Token A (user thường):
-   HeaderA . PayloadA . SigA   ← SigA chỉ hợp lệ cho (HeaderA, PayloadA)
-
-   Token B (admin):
-   HeaderB . PayloadB . SigB   ← SigB chỉ hợp lệ cho (HeaderB, PayloadB)
-
-   Kẻ tấn công cố ghép:  HeaderB . PayloadB . SigA   ← ❌ SigA không khớp (HeaderB, PayloadB)
-```
+Chữ ký chỉ hợp lệ cho đúng cặp header và payload đã ký; ghép phần chữ ký của token khác không làm cho một signing input mới trở nên hợp lệ.
 
 Đây là lý do JWT chống được kiểu tấn công "đắp chữ ký" — và cũng là lý do **phải verify trên đúng chuỗi byte nhận được**, không re-serialize JSON khi kiểm tra (chỉ một khoảng trắng khác là base64url khác → chữ ký lệch).
 
@@ -373,17 +296,11 @@ Một câu hỏi thực tế: trong ba phần, **ai có quyền gì**? Bảng n�
 
 Hai cột đầu giống nhau: **ai cầm token cũng đọc được Header và Payload**. Điểm khác biệt nằm ở cột cuối — server có khóa, nên **kiểm chứng được** chứ không chỉ đọc.
 
-```diagram
-   Kẻ tấn công có thể:                 Kẻ tấn công KHÔNG thể:
-   ┌────────────────────────┐          ┌────────────────────────┐
-   │ ✓ Đọc payload          │          │ ✗ Sửa payload mà chữ   │
-   │ ✓ Đọc header           │          │   ký vẫn khớp          │
-   │ ✓ Sửa payload (bằng    │          │ ✗ Tạo token mới hợp lệ │
-   │   tay, jwt.io)         │          │   mà không có khóa     │
-   │ ✗ Nhưng sửa xong gửi   │          │ ✗ Giả mạo nguồn phát   │
-   │   → chữ ký lệch → 401  │          │   hành                 │
-   └────────────────────────┘          └────────────────────────┘
-```
+| Người cầm token có thể | Verifier cần bảo vệ |
+| --- | --- |
+| Đọc header và payload | Không đưa dữ liệu cần giấu vào JWS |
+| Thay bytes trong chuỗi | Verify toàn vẹn trước khi đọc claims cho quyết định |
+| Dùng credential còn hiệu lực trong quyền đã cấp | Giới hạn audience, scope, TTL và kiểm thu hồi nếu cần |
 
 > [!TIP]
 > Từ bảng này rút ra **hai nguyên tắc viết code** bất di bất dịch: (1) Payload là **thông tin công khai** — đừng nhét bí mật vào; (2) Signature là **cửa ải duy nhất** — phải verify trước khi tin bất kỳ điều gì trong payload. Hai nguyên tắc này vi phạm một là mở lỗ hổng.
@@ -396,12 +313,7 @@ Gom lại, toàn bộ sự hiểu lầm về cấu trúc JWT dẫn tới bảo m
 
 ### 8.1. Sai lầm 1: tưởng Payload được mã hoá
 
-```diagram
-   Tưởng:                         Thực tế:
-   Payload = "mã hoá"              Payload = "encode" (base64url)
-   → nhét secret vào yên tâm       → ai cũng decode ra JSON rõ
-   → tin payload chưa verify       → phải verify chữ ký TRƯỚC
-```
+Base64URL không phải mã hóa. Nếu claim nhạy cảm không bắt buộc có trong token, bỏ nó ra; nếu phải truyền plaintext bí mật tới một bên, xem [JWE](/cryptography/jwe-encrypted-token/).
 
 Triệu chứng: code đọc `req.user.role` trực tiếp từ token **chưa verify**, hoặc nhét `password`, `credit_card` vào payload. Hậu quả: lộ dữ liệu, hoặc kẻ tấn công tự sửa payload.
 
@@ -413,12 +325,7 @@ Triệu chứng: code đọc `req.user.role` trực tiếp từ token **chưa ve
 
 ### 8.2. Sai lầm 2: tin Header quyết định thuật toán
 
-```diagram
-   Tưởng:                          Thực tế:
-   alg trong Header = sự thật       alg trong Header = lời TỰ KHAI
-   → server theo alg đó verify      → server phải whitelist alg riêng
-   → alg:none thì bỏ qua chữ ký     → alg:none → reject tuyệt đối
-```
+`alg` phải phù hợp với cấu hình verifier và loại khóa. `kid` chỉ tra trong nguồn khóa đã tin; không chọn nguồn tùy ý từ header.
 
 Triệu chứng: server đọc `alg` từ Header rồi dispatch theo đúng thuật toán đó, không có whitelist. Hậu quả: kẻ tấn công đổi `alg` để lừa server bỏ qua chữ ký (Algorithm Confusion, `alg:none`, RS256→HS256 confusion).
 
@@ -467,11 +374,9 @@ Doc này giải thích cấu trúc JWT ở **lăng kính vai trò & niềm tin**
 
 **Ẩn dụ phong bì để nhớ cả đời:**
 
-```diagram
-   Header    = dòng chữ ngoài vỏ phong bì  (tự khai thuật toán)
-   Payload   = mặt trước phong bì          (ai cũng đọc được)
-   Signature = con dấu sáp trên nắp        (chống mở ra sửa)
-```
+- Header khai metadata; không phải nguồn policy.
+- Payload của JWS đọc được; chọn claims tối thiểu.
+- Signature hoặc MAC bảo vệ toàn vẹn hai phần Base64URL; vẫn cần kiểm claims và quyền.
 
 **Ba nguyên tắc bất di bất dịch:**
 

@@ -27,12 +27,7 @@ Một monolith duy nhất phát hành và verify token bằng `HS256` — chạy
 
 Rồi đội tách monolith thành 8 microservice. Giờ cả 8 service đều cần *verify* token. Theo quán tính, secret `JWT_SECRET` được copy vào cả 8 service để chúng tự verify.
 
-```diagram
-       ┌─────────── JWT_SECRET (cùng một chuỗi) ───────────┐
-       ▼            ▼            ▼            ▼     ... (×8)
-   auth-svc     orders-svc   billing-svc   email-svc
-   (PHÁT+verify) (verify)     (verify)      (verify)
-```
+Nếu nhiều service dùng chung một `JWT_SECRET`, mỗi service giữ secret đều có khả năng ký token. Với bất đối xứng, tách private key ở issuer và chỉ phân phối public key tới verifier.
 
 Vấn đề lộ ra ngay: với HMAC, **khóa verify == khóa ký**. 8 service giữ secret nghĩa là 8 nơi có thể **giả** token. Service `email-svc` bị xâm nhập → kẻ tấn công lấy secret → tự ký token admin cho *mọi* service. Bề mặt tấn công nhân lên 8 lần, và không thể biết service nào làm lộ.
 
@@ -79,7 +74,7 @@ Toàn bộ phần còn lại của doc là chi tiết bên trong mỗi họ — 
 
 `HS256` = HMAC dùng SHA-256. Cơ chế HMAC (cấu trúc ipad/opad, hai vòng hash) đã mổ xẻ chi tiết trong [Chữ ký số JWT — Deep Dive](/internals/signature-deep-dive/). Ở đây ta nhìn nó dưới góc **vì sao an toàn** và **vận hành & tin cậy**.
 
-```diagram
+```text
 tag = HMAC-SHA256(K, SigningInput)
     = SHA256( (K⊕opad) ‖ SHA256( (K⊕ipad) ‖ SigningInput ) )
 ```
@@ -88,11 +83,7 @@ tag = HMAC-SHA256(K, SigningInput)
 
 Cách ngây thơ "băm secret nối message" — `SHA256(K ‖ message)` — **vỡ** trước **length-extension attack**. SHA-256 thuộc họ Merkle–Damgård: trạng thái nội bộ sau khi băm xong chính là output. Biết `SHA256(K ‖ m)` và độ dài, kẻ tấn công **nối thêm** dữ liệu và tính được `SHA256(K ‖ m ‖ padding ‖ m')` mà *không cần biết K*.
 
-```diagram
-Naive:  H(K ‖ m)        →  attacker mở rộng được thành H(K ‖ m ‖ m')  → GIẢ tag
-HMAC:   H((K⊕opad) ‖ H((K⊕ipad) ‖ m))
-        ↑ vòng ngoài "đóng nắp" output vòng trong → length-extension vô hiệu
-```
+Dùng HMAC chuẩn thay cho phép băm tự chế `H(K || m)`. Hai lớp băm và các pad của HMAC là một phần của thiết kế, không bỏ hoặc đổi thứ tự.
 
 Vòng ngoài (với `K⊕opad`) khiến output vòng trong không còn là "trạng thái có thể nối tiếp" → length-extension bị chặn. Đó là toàn bộ lý do HMAC có **hai** vòng.
 
@@ -100,12 +91,9 @@ Vòng ngoài (với `K⊕opad`) khiến output vòng trong không còn là "tr�
 
 Về mặt hình thức, HMAC được chứng minh là **PRF (pseudo-random function)**: với ai không biết `K`, output `HMAC(K, ·)` không phân biệt được với ngẫu nhiên. Hệ quả trực tiếp cho JWT:
 
-```diagram
-• Không biết K → không đoán được tag của một SigningInput mới
-  (xác suất đoán đúng tag 256-bit ≈ 1/2²⁵⁶ — bất khả thi)
-• Đổi 1 bit trong SigningInput → tag đổi ~50% số bit (avalanche)
-• Không có "khóa công khai" để verifier dùng mà không ký được — vì chỉ có MỘT khóa
-```
+- Không biết K → không đoán được tag của một SigningInput mới (xác suất đoán đúng tag 256-bit ≈ 1/2²⁵⁶ — bất khả thi)
+- Đổi 1 bit trong SigningInput → tag đổi ~50% số bit (avalanche)
+- Không có "khóa công khai" để verifier dùng mà không ký được — vì chỉ có MỘT khóa
 
 > [!NOTE]
 > Sức mạnh HMAC đến từ **độ ngẫu nhiên của K**, không phải độ phức tạp thuật toán. HS256 với secret 6 ký tự kiểu mật khẩu → brute-force/dictionary ra trong vài giây bằng `hashcat`. HS256 với 32 byte từ CSPRNG → an toàn ngang 256-bit. Khác biệt nằm hoàn toàn ở entropy của K.
@@ -118,11 +106,7 @@ Về mặt hình thức, HMAC được chứng minh là **PRF (pseudo-random fun
 
 ### 3.4. Nhược điểm — đều xoay quanh "bí mật chung"
 
-```diagram
-1 bên ký + 1 bên verify (cùng tổ chức)  →  HMAC hoàn hảo
-N bên verify khác nhau                  →  HMAC nguy hiểm:
-        mỗi verifier phải giữ secret = mỗi verifier có thể GIẢ token
-```
+HMAC phù hợp khi các bên ký và verify có cùng ranh giới tin cậy. Khi chỉ issuer được phép ký mà nhiều bên cần verify, ưu tiên khóa bất đối xứng.
 
 - **Không tách được vai trò**: ai verify được thì cũng ký được.
 - **Phân phối secret khó an toàn**: càng nhiều nơi giữ, càng dễ lộ; lộ một nơi là lộ tất cả.
@@ -139,20 +123,17 @@ N bên verify khác nhau                  →  HMAC nguy hiểm:
 
 ### 4.1. Sinh cặp khóa — từng bước với số nhỏ
 
-```diagram
-Bước 1  Chọn 2 số nguyên tố:        p = 61,  q = 53
-Bước 2  Modulus:                     n = p·q = 3233
-Bước 3  Hàm Euler:                   φ(n) = (p−1)(q−1) = 60·52 = 3120
-Bước 4  Chọn số mũ công khai:        e = 17   (gcd(e, φ)=1; thật ra dùng 65537)
-Bước 5  Số mũ riêng = nghịch đảo:    d = e⁻¹ mod φ = 17⁻¹ mod 3120 = 2753
-
-   public key  = (n=3233, e=17)        ← phát công khai
-   private key = (n=3233, d=2753)      ← giữ tuyệt mật (và p, q, φ cũng phải giữ kín)
-```
+| Bước (số đồ chơi) | Giá trị |
+| --- | --- |
+| Chọn số nguyên tố | `p = 61`, `q = 53` |
+| Tính modulus | `n = p × q = 3233` |
+| Tính totient | `φ(n) = 3120` |
+| Chọn public exponent | `e = 17`, nguyên tố cùng nhau với `3120` |
+| Tính private exponent | `d = 2753`, nghịch đảo của `17` modulo `3120` |
 
 Bước 5 dùng **thuật toán Euclid mở rộng** để tìm `d`. Trace thật:
 
-```diagram
+```text
 modinv(17, 3120):  tìm d sao cho 17·d ≡ 1 (mod 3120)
    Euclid mở rộng chạy gcd(3120, 17) = 1  → tồn tại nghịch đảo
    → d = 2753     (kiểm: 17·2753 = 46801 = 15·3120 + 1 ✓)
@@ -165,7 +146,7 @@ modinv(17, 3120):  tìm d sao cho 17·d ≡ 1 (mod 3120)
 
 Bỏ qua padding (sẽ nói ở §4.5), bản chất ký RSA là: **chữ ký = (đại diện message)^d mod n**. Lấy message rút gọn `m = 65`:
 
-```diagram
+```text
 Ký:     s = mᵈ mod n = 65²⁷⁵³ mod 3233 = 588      ← dùng d (riêng)
 Verify: m' = sᵉ mod n = 588¹⁷ mod 3233 = 65       ← dùng e (công khai)
         m' == m (65) ? → ĐÚNG → chữ ký hợp lệ
@@ -173,7 +154,7 @@ Verify: m' = sᵉ mod n = 588¹⁷ mod 3233 = 65       ← dùng e (công khai)
 
 Tính `65²⁷⁵³ mod 3233` không nhân 2753 lần — dùng **bình phương-và-nhân (square-and-multiply)**, đọc `d = 2753 = 101011000001₂` từ trái sang:
 
-```diagram
+```text
  bit  giá trị  thao tác        r (lũy tích mod 3233)
  ───  ───────  ──────────────  ─────────────────────
   1     1      r=r²·65          65
@@ -194,43 +175,25 @@ Chỉ **12 bước** (= số bit của d) thay vì 2753 phép nhân. Với RSA-2
 
 ### 4.3. Vì sao kẻ tấn công không giả được
 
-```diagram
-Attacker có:  n=3233, e=17 (công khai), message muốn giả m*=66
-Cần:          s* sao cho (s*)¹⁷ mod 3233 = 66
-Muốn tính trực tiếp s* = 66^(1/17) mod n → cần d = 17⁻¹ mod φ
-              → cần φ → cần p, q → cần PHÂN TÍCH n
-n=3233 nhỏ nên phân tích dễ; nhưng n 2048-bit thì factoring là bất khả thi thực tế
-```
+Ví dụ modulus nhỏ chỉ để tính tay; với RSA sản xuất, dùng key size phù hợp policy, padding chuẩn và thư viện đã kiểm thử. Verify không chỉ là đối chiếu một phép lũy thừa trên message thô.
 
 Nếu attacker giữ nguyên `s=588` nhưng đổi message thành `m*=66`: verify tính `588¹⁷ mod 3233 = 65 ≠ 66` → **reject**. Không có đường tắt nào ngoài factoring.
 
 ### 4.4. Đặc tính bất đối xứng "lệch": verify rẻ, ký đắt
 
-```diagram
-Verify (dùng e=65537, chỉ 2 bit '1'):   sᵉ mod n   →  ~17 phép bình phương → NHANH
-Ký     (dùng d ~2048-bit):              hashᵈ mod n →  ~2048 phép bình phương → CHẬM (10–30×)
-```
+| Thao tác | Số mũ |
+| --- | --- |
+| Verify | Public exponent thường là `65537`, có biểu diễn nhị phân thưa |
+| Ký | Private exponent lớn; implementations có tối ưu như CRT |
 
-```diagram
-Hệ quả thực tế — và là điểm cộng của RSA:
-   - Auth server KÝ (chậm) nhưng chỉ 1 lần / đăng nhập      → chấp nhận được
-   - Resource server VERIFY (nhanh) làm MỖI request         → tối ưu đúng chiều
-   (CRT — Chinese Remainder Theorem — giúp tăng tốc ký ~4× bằng cách tính mod p và mod q riêng)
-```
+Đo cả ký và verify. Nếu mỗi token được verify nhiều lần, công suất verify quan trọng hơn một benchmark chỉ đo tốc độ ký.
 
 ### 4.5. Padding — phần "thật sự được ký" không phải hash trần
 
 RSA trần (textbook) **không an toàn** (deterministic, malleable). Chuẩn quy định padding:
 
-```diagram
-RS256 = RSASSA-PKCS1-v1_5:
-   EM = 0x00 ‖ 0x01 ‖ 0xFF…FF ‖ 0x00 ‖ DigestInfo(SHA256(SigningInput))
-        └─ padding cố định ─┘        └─ OID thuật toán + hash ─┘
-   → ký: s = EMᵈ mod n   |   verify: dựng lại EM kỳ vọng, so khớp từng byte
-
-PS256 = RSASSA-PSS:
-   thêm salt NGẪU NHIÊN + mask (MGF1) → mỗi lần ký ra chữ ký KHÁC nhau
-   → có chứng minh an toàn chặt hơn; khuyến nghị cho hệ thống mới
+```text
+EM = 0x00 || 0x01 || 0xFF…FF || 0x00 || DigestInfo(SHA256(SigningInput))
 ```
 
 > [!WARNING]
@@ -254,37 +217,19 @@ PS256 = RSASSA-PSS:
 
 Một đường cong elliptic (dạng Weierstrass) là tập điểm `(x, y)` thỏa `y² = x³ + ax + b` trên một trường hữu hạn `𝔽_p`, cộng thêm "điểm vô cực" `O` làm phần tử trung hòa.
 
-```diagram
-PHÉP CỘNG ĐIỂM (chord-and-tangent) — định nghĩa hình học:
-   P + Q:  kẻ đường thẳng qua P, Q → cắt đường cong tại điểm thứ 3 → lấy đối xứng qua trục x
-   P + P (gấp đôi): dùng TIẾP TUYẾN tại P thay cho cát tuyến
-
-   ┌───────────────── y² = x³ + ax + b ─────────────────┐
-   │        •P                                          │
-   │          \                                         │
-   │           \____ • (giao điểm thứ 3)                │
-   │      •Q         ┆                                  │
-   │                 ┆ lấy đối xứng                     │
-   │                 •  = P+Q                           │
-   └────────────────────────────────────────────────────┘
-```
+- Với hai điểm khác nhau, dùng đường thẳng đi qua hai điểm để xác định điểm giao thứ ba rồi lấy đối xứng theo quy tắc nhóm.
+- Với phép nhân đôi, dùng tiếp tuyến. Trong cài đặt thực, các phép toán được thực hiện trong trường hữu hạn chứ không phải vẽ đường cong số thực.
 
 Phép "nhân vô hướng" `d·G` = cộng `G` với chính nó `d` lần (dùng double-and-add, giống square-and-multiply ở RSA):
 
-```diagram
-private key:  d  (một số nguyên ngẫu nhiên ~256-bit)
-public key:   Q = d·G   (G là "điểm sinh" công khai, cố định theo đường cong)
-
-ECDLP:  biết Q và G, tìm d  →  KHÔNG có cách nào tốt hơn ~√n phép thử (Pollard rho)
-        → với n ~2²⁵⁶, cần ~2¹²⁸ phép → bất khả thi
-```
+Private key `d` tạo public key `Q = d·G` với điểm sinh `G`. Bài toán log rời rạc trên đường cong là tìm `d` từ `Q` và `G`.
 
 > [!IMPORTANT]
 > Đây là chìa khóa của "khóa nhỏ mà mạnh": bài toán ECDLP **không có thuật toán dưới-mũ** (sub-exponential) như factoring của RSA. Thuật toán phá tốt nhất (Pollard rho) là **mũ đầy đủ** `O(√n)`, nên 256-bit EC đã mạnh ngang ~3072-bit RSA (xem §6).
 
 ### 5.2. Thuật toán ký ECDSA — và vai trò sống còn của `k`
 
-```diagram
+```text
 KÝ (message hash z = SHA256(SigningInput), rút gọn còn ≤ bit-length của n):
    1. chọn nonce k NGẪU NHIÊN, bí mật, DUY NHẤT mỗi lần ký
    2. R = k·G ;  r = R.x mod n          (nếu r=0 → chọn k khác)
@@ -304,14 +249,8 @@ JWS nối `(r, s)` thành `r ‖ s` **cố định độ dài** (ES256 = 32+32 =
 
 ### 5.3. EdDSA — sửa đúng cái bẫy `k`
 
-```diagram
-EdDSA (Ed25519) khác ECDSA ở 3 điểm cốt lõi:
-   1. nonce TẤT ĐỊNH:  k = H(prefix_bí_mật ‖ message)   → KHÔNG cần RNG khi ký
-      → cùng (key, message) luôn ra cùng chữ ký; loại bỏ hoàn toàn rủi ro k
-   2. đường cong twisted Edwards + công thức cộng ĐẦY ĐỦ (không có ca đặc biệt)
-      → ít nhánh rẽ → kháng side-channel tốt hơn
-   3. nhanh, đơn giản, ít chỗ cài sai
-```
+- Ed25519 sinh nonce tất định từ vật liệu khóa và message; không cần RNG mới cho mỗi lần ký.
+- Dùng thư viện chuẩn để thực hiện encode, sign và verify. Tính tất định không loại bỏ các rủi ro cài đặt hoặc kênh phụ.
 
 ### 5.4. Ưu điểm tổng hợp
 
@@ -325,15 +264,10 @@ EdDSA (Ed25519) khác ECDSA ở 3 điểm cốt lõi:
 
 "Số bit" của RSA và EC **không** so sánh trực tiếp được, vì chúng dựa trên hai bài toán khác nhau với **thuật toán phá tốt nhất khác nhau**:
 
-```diagram
-RSA  ── phá bằng GNFS (General Number Field Sieve)
-        → DƯỚI-mũ (sub-exponential): độ khó tăng chậm theo số bit
-        → phải tăng modulus rất nhiều mới thêm chút an toàn
-
-EC   ── phá bằng Pollard rho
-        → MŨ đầy đủ: độ khó ≈ √n, tăng nhanh theo số bit
-        → thêm vài chục bit khóa là an toàn nhân đôi
-```
+| Họ | Bài toán nền |
+| --- | --- |
+| RSA | Phân tích modulus lớn thành thừa số; các thuật toán như GNFS ảnh hưởng cách chọn độ dài modulus |
+| EC | Log rời rạc trên đường cong; kích thước bit không so trực tiếp với RSA |
 
 Bảng tương đương (theo NIST SP 800-57):
 
@@ -344,12 +278,7 @@ Bảng tương đương (theo NIST SP 800-57):
 | 192-bit | 7680 | 384 | ES384 (P-384) |
 | 256-bit | 15360 | 521 | ES512 (P-521) |
 
-```diagram
-Đọc bảng: muốn mạnh ngang AES-128 (128-bit),
-   RSA cần modulus 3072-bit  ──vs──  EC chỉ cần 256-bit
-   → cùng độ mạnh, EC nhỏ hơn ~12 lần ở kích thước khóa
-   → muốn lên 256-bit security: RSA cần 15360-bit (phình kinh khủng), EC chỉ 521-bit
-```
+Mức an toàn ước tính khoảng 128 bit thường được đối chiếu với RSA-3072 hoặc ECC P-256. Đây là so sánh mức an toàn, không phải so sánh định dạng serialized key.
 
 > [!NOTE]
 > Đây là lý do gốc khiến ES256/EdDSA "đáng giá": đạt độ an toàn cao với khóa và chữ ký nhỏ hơn nhiều → token nhẹ, ký nhanh. Cái giá là khả năng tương thích (một số hệ thống cũ chỉ hỗ trợ RS256). (Cả RSA lẫn ECC đều bị phá bởi máy tính lượng tử đủ lớn — Shor; đó là chuyện hậu-lượng-tử, ngoài phạm vi JWT hiện nay.)
@@ -368,22 +297,15 @@ Con số dưới đây mang tính **bậc độ lớn** (tùy CPU/thư viện, �
 | RS256 (2048) | 256 byte | ~342 ký tự | ~1.000–4.000 (chậm) | ~25.000–60.000 (nhanh) |
 | RS256 (4096) | 512 byte | ~683 ký tự | ~200–700 (rất chậm) | ~10.000–20.000 |
 
-```diagram
-Hai quan sát quan trọng:
-   • RSA: KÝ chậm nhất, VERIFY thuộc nhóm nhanh nhất (vì e nhỏ) → lệch rõ rệt
-   • EC/EdDSA: cân bằng cả hai chiều, không chiều nào "thảm họa"
-   • HMAC: nhanh áp đảo cả hai chiều (nhưng không tách được vai trò khóa)
-```
+**Hai quan sát quan trọng**
 
-```diagram
-Độ dài token (phần signature) ảnh hưởng:
-   - Header HTTP (Authorization: Bearer ...) — giới hạn ~8KB ở nhiều proxy
-   - Cookie (giới hạn ~4KB)
-   - Băng thông MỖI request (token gửi kèm mọi lần gọi API)
+- RSA: KÝ chậm nhất, VERIFY thuộc nhóm nhanh nhất (vì e nhỏ) → lệch rõ rệt
+- EC/EdDSA: cân bằng cả hai chiều, không chiều nào "thảm họa"
+- HMAC: nhanh áp đảo cả hai chiều (nhưng không tách được vai trò khóa)
 
-   RS256-4096 (chữ ký 683 ký tự) + nhiều claim có thể chạm trần header
-   → ưu tiên ES256/EdDSA khi cần gọn (chữ ký chỉ ~86 ký tự)
-```
+- Tính đủ độ dài chữ ký Base64URL, header/payload và overhead HTTP.
+- Kiểm giới hạn `Authorization` ở proxy và kích thước cookie nếu dùng cookie.
+- Khi cần token nhỏ, đo kích thước của ES256/EdDSA và khả năng tương thích trước khi đổi thuật toán.
 
 > [!IMPORTANT]
 > Điểm hay bị quên khi benchmark: với bất đối xứng, **verify chạy nhiều hơn ký rất nhiều** (mỗi request đều verify, mỗi đăng nhập mới ký một lần). Nếu hệ thống của bạn verify hàng chục nghìn lần/giây, RSA verify nhanh là một lợi thế. Nhưng nếu ký nhiều (token ngắn hạn, refresh liên tục), ký RSA chậm thành nút cổ chai → EC/EdDSA thắng.
@@ -401,12 +323,7 @@ An toàn "trên giấy" khác với an toàn khi *cài đặt*. Mỗi họ có l
 | ECDSA | **Nonce `k` lệch** | RNG yếu/biased → lattice (HNP) khôi phục `d` | RFC 6979 (k tất định) hoặc EdDSA |
 | ECDSA/EdDSA | **Scalar mult** không hằng thời gian | Nhánh rẽ phụ thuộc bit của `d` | Cài đặt constant-time; đường cong "an toàn" |
 
-```diagram
-Bài học chung:
-   "Thuật toán mạnh" KHÔNG đủ — cài đặt phải kín kênh phụ.
-   → Đây là lý do KHÔNG tự viết primitive mật mã; dùng thư viện đã kiểm thử
-     (OpenSSL, libsodium, jose) đã xử lý constant-time/blinding/nonce.
-```
+Không tự viết primitive mật mã cho production. Dùng thư viện được bảo trì để xử lý so sánh hằng thời gian, padding, blinding và nonce theo thuật toán.
 
 > [!WARNING]
 > Side-channel quan trọng nhất *trong tầm kiểm soát của lập trình viên JWT* là **so sánh chữ ký/tag không constant-time** ở phía verifier tự viết. Luôn dùng so sánh hằng thời gian — chi tiết ở [Chữ ký số JWT — Deep Dive §8](/internals/signature-deep-dive/).
@@ -434,23 +351,19 @@ Bài học chung:
 
 ## 10. Cây quyết định — chọn thuật toán nào
 
-```diagram
-Bạn có nhiều bên VERIFY token khác nhau không?
-│
-├─ KHÔNG (1 service vừa ký vừa verify, cùng ranh giới tin cậy)
-│     └─▶ HS256   (đơn giản, nhanh; secret ≥ 32 byte ngẫu nhiên)
-│
-└─ CÓ (microservices, bên thứ ba, SPA/mobile verify, OIDC...)
-      │  → BẮT BUỘC bất đối xứng (đừng phát tán secret HMAC)
-      │
-      ├─ Cần tương thích tối đa / nhiều hệ thống cũ (OIDC IdP)?
-      │     └─▶ RS256   (phổ biến nhất; PS256 nếu được chọn padding hiện đại)
-      │
-      ├─ Cần token gọn / hiệu năng cân bằng, stack hỗ trợ EC?
-      │     └─▶ ES256
-      │
-      └─ Bắt đầu mới, muốn an toàn-mặc-định (không lo RNG)?
-            └─▶ EdDSA (Ed25519)
+```d2 title="Chọn họ thuật toán theo ranh giới giữ khóa"
+direction: down
+trust: Mọi verifier cũng được phép ký? {shape: diamond}
+hmac: Cân nhắc HMAC với secret đủ mạnh
+asym: Chọn chữ ký bất đối xứng
+interop: Hệ thống đã hỗ trợ họ nào? {shape: diamond}
+rsa: RS256 hoặc PS256 theo policy
+curve: ES256 hoặc EdDSA theo policy và thư viện
+trust -> hmac: Có, cùng ranh giới tin cậy
+trust -> asym: Không
+asym -> interop
+interop -> rsa: RSA
+interop -> curve: EC hoặc EdDSA
 ```
 
 > [!IMPORTANT]
@@ -559,29 +472,9 @@ openssl pkey -in ed-private.pem -pubout -out ed-public.pem
 
 ## 13. Tóm tắt — Cheat sheet
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────╮
-│  CÂU HỎI GỐC:  có nhiều bên VERIFY khác nhau không?                  │
-│                                                                      │
-│  KHÔNG → HS256   (đối xứng, nhanh, secret ≥32B ngẫu nhiên)           │
-│  CÓ    → bất đối xứng (private ký / public verify):                  │
-│            • RS256  — tương thích rộng nhất (OIDC)                   │
-│            • PS256  — RSA padding hiện đại (chọn mới)                │
-│            • ES256  — token gọn, cân bằng hiệu năng                  │
-│            • EdDSA  — an toàn-mặc-định, không lo RNG                 │
-│                                                                      │
-│  RUỘT:   RSA  = mᵈ mod n (ký) / sᵉ mod n (verify), e nhỏ→verify nhanh│
-│          EC   = Q=d·G; ký dùng nonce k (k lặp = lộ d!)               │
-│          HMAC = 2 vòng băm, chặn length-extension, là PRF            │
-│                                                                      │
-│  Tương đương an toàn:  EC-256 ≈ RSA-3072 (128-bit)                   │
-│       (EC phá bằng Pollard rho — mũ; RSA bằng GNFS — dưới mũ)        │
-│  Kích thước chữ ký:    HS(32) < ES/EdDSA(64) ≪ RS(256+)              │
-│  Hiệu năng: RSA ký chậm/verify nhanh; EC/EdDSA cân bằng.             │
-│                                                                      │
-│  LUÔN: ghim algorithms=[...]; constant-time compare; ký ≠ mã hóa     │
-╰──────────────────────────────────────────────────────────────────────╯
-```
+- Chọn đối xứng khi mọi bên giữ secret đều được phép ký.
+- Chọn bất đối xứng khi muốn chỉ issuer ký. Đối chiếu thư viện, chuẩn tích hợp và key storage trước khi chọn thuật toán cụ thể.
+- Dù chọn gì, giữ allowlist cố định và dùng khóa đúng mục đích.
 
 **3 nguyên tắc xương sống:**
 

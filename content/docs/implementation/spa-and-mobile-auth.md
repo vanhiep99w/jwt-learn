@@ -33,24 +33,12 @@ Trên trình duyệt hay mobile, không có nơi nào lưu token an toàn tuyệ
 
 JWT chia làm hai loại với hai vòng đời khác nhau, và đó là chìa khoá để chọn nơi lưu:
 
-```diagram
-ACCESS TOKEN (ngắn hạn, vài–vài chục phút)
-  → mất nhiều cũng chỉ lộ một cửa sổ ngắn
-  → đặt Ở MEMORY (biến JS): XSS chỉ lấy được token đang sống tại khoảnh khắc chạy
-
-REFRESH TOKEN (dài hạn, nhiều ngày)
-  → lộ một cái là kẻ tấn công tạo access mới liên tục cả tuần
-  → phải NGOÀI TẦM JS: cookie HttpOnly (web) / Keychain·Keystore (mobile)
-```
+- **Access token:** dùng TTL ngắn và giữ trong memory nếu SPA tự gọi API. Reload làm mất token trong memory; cách lưu này không chống được mọi XSS.
+- **Refresh token:** bảo vệ ở BFF, cookie HttpOnly của thiết kế phù hợp hoặc secure storage trên native. Không persist bằng localStorage.
 
 Để thấy vì sao sự phân biệt này quan trọng, hãy lấy một tình huống rất phổ biến: một SPA lưu *cả* access lẫn refresh token vào `localStorage` "cho tiện, đỡ mất khi F5". Một thư viện bên thứ ba (A/B testing, analytics...) bị nhiễm mã độc qua supply-chain, chạy đúng một dòng `localStorage.getItem('refresh_token')` rồi gửi sang server kẻ tấn công. Vì `localStorage` cho **mọi** JS trên trang đọc, refresh token sống 7 ngày bay ngay lập tức. Kẻ tấn công không cần mật khẩu — chỉ cần refresh token đó để tự cấp access mới, lạm dụng phiên cả tuần lễ.
 
-```diagram
-Gốc rễ KHÔNG phải XSS (XSS sẽ luôn có khả năng xảy ra)
-Gốc rễ là: refresh token (sống lâu) nằm nơi JS đọc được
-  → một lỗ hổng JS bất kỳ = lộ toàn bộ phiên
-Bài học: trên client không thể "diệt XSS hoàn toàn", chỉ có thể GIẢM THIỆT HẠI khi nó xảy ra.
-```
+Không để refresh token dài hạn ở nơi script của trang đọc được. Vẫn cần phòng XSS vì script chạy trong origin có thể thao tác với phiên hiện tại ngay cả khi không đọc được cookie.
 
 Nếu cùng XSS đó chạy trong SPA dùng mẫu access-ở-memory + refresh-ở-cookie, mã độc chỉ lấy được access token đang sống (còn vài phút) — không chạm được refresh (nằm trong cookie `HttpOnly`, JS không đọc). Hậu quả thu hẹp từ "mất cả phiên 7 ngày" xuống "một access token sắp hết hạn".
 
@@ -61,23 +49,13 @@ Nếu cùng XSS đó chạy trong SPA dùng mẫu access-ở-memory + refresh-�
 
 ## 2. Tổng quan: bản đồ quyết định phía client
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────────╮
-│                  AUTH PHÍA CLIENT — BẢN ĐỒ QUYẾT ĐỊNH                     │
-│                                                                          │
-│   SPA (web)                              Mobile (native)                  │
-│   ─────────                              ───────────────                  │
-│   access  → memory (biến module)         access  → memory                 │
-│   refresh → cookie HttpOnly (JS ✗)       refresh → Keychain/Keystore       │
-│   reload → silent refresh khôi phục      app restart → đọc refresh từ store│
-│   mối lo chính: XSS                       mối lo chính: thiết bị root/JB    │
-│                                                                          │
-│   Đăng nhập:  OAuth Authorization Code + PKCE (cả hai nền tảng)           │
-│   Gọi API:    Authorization: Bearer <access>                              │
-│   401:        silent refresh (có hàng đợi) → retry 1 lần                  │
-│   Logout:     gọi server thu hồi refresh + xóa state client              │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+| Quyết định | SPA gọi API trực tiếp | Mobile native |
+| --- | --- | --- |
+| Access token | Memory; mất sau reload | Memory; mất khi process kết thúc |
+| Refresh credential | Tùy thiết kế issuer; bảo vệ CSRF khi dùng cookie | Keychain hoặc cơ chế dựa trên Android Keystore |
+| Đăng nhập | Authorization Code + PKCE | Authorization Code + PKCE qua trình duyệt hệ thống |
+| Khi token hết hạn | Refresh một lần, retry thao tác an toàn | Refresh một lần; về màn đăng nhập nếu phiên hết hiệu lực |
+| Logout | Vô hiệu phiên và xóa trạng thái client | Thu hồi refresh nếu có và xóa credential cục bộ |
 
 ---
 
@@ -92,14 +70,10 @@ Nếu cùng XSS đó chạy trong SPA dùng mẫu access-ở-memory + refresh-�
 | Cookie `HttpOnly` | ❌ | ✅ | ✅ cho refresh (web) |
 | Keychain/Keystore | Theo OS, app khác khó | ✅ | ✅ cho refresh (mobile) |
 
-```diagram
-VÌ SAO "memory" an toàn hơn "localStorage" dù XSS vẫn chạy được JS?
-  - localStorage: XSS đọc 1 dòng là LẤY token, kể cả token cấp từ trước, và
-    có thể quay lại lấy bất cứ lúc nào (token nằm sẵn đó).
-  - memory: XSS chỉ lấy được access token ĐANG sống (ngắn hạn) tại thời điểm chạy;
-    KHÔNG chạm refresh (ở cookie HttpOnly) → không tạo được phiên dài hạn.
-  → cùng có XSS, nhưng thiệt hại khác hẳn: mất 1 access ngắn hạn vs mất cả phiên 7 ngày.
-```
+| Nơi lưu | Điều gì xảy ra khi reload? | XSS còn là rủi ro? |
+| --- | --- | --- |
+| `localStorage` | Token vẫn nằm trong kho JavaScript đọc được | Có, kể cả sau lần reload |
+| Memory | Token của trang cũ mất | Có, script đang chạy có thể sử dụng hoặc đọc tùy thiết kế |
 
 <Callout type="error" title="localStorage là cái bẫy phổ biến nhất">
 Nhiều tutorial bảo "lưu JWT vào localStorage" cho tiện. Nhưng <code>localStorage</code> bị <b>mọi đoạn JS</b> trên trang đọc — gồm cả thư viện bên thứ ba bị nhiễm (như bối cảnh mục 1). Một XSS = lộ cả access lẫn refresh token. Refresh token sống lâu trong localStorage là thảm họa. Xem <a href="/security/secure-storage/">Secure Storage</a>.
@@ -155,26 +129,33 @@ export async function login(credentials) {
 
 Khi access hết hạn (hoặc mất sau reload), API trả 401 → client tự gọi `/auth/refresh` lấy access mới rồi **thử lại** request gốc, hoàn toàn trong suốt với người dùng.
 
-```diagram
-request → 401 ?
-   │ không → trả kết quả
-   │ có → đã retry rồi? → có → bỏ cuộc → /login
-                       → chưa → POST /auth/refresh (cookie refresh tự gửi)
-                                  │ thành công → cập nhật access mới → THỬ LẠI request gốc (1 lần)
-                                  │ thất bại  → xóa access → chuyển tới /login
+```d2 title="Refresh tối đa một lần cho request có thể thử lại"
+direction: down
+request: Gọi API
+status: Token không còn dùng được và có thể refresh? {shape: diamond}
+limit: Đã retry? {shape: diamond}
+refresh: Dùng lượt refresh chung
+valid: Refresh thành công? {shape: diamond}
+retry: Thử lại một lần nếu thao tác cho phép
+stop: Dừng và xử lý lỗi hoặc hết phiên
+result: Xử lý response theo status
+request -> status
+status -> result: Không
+status -> limit: Có
+limit -> stop: Có
+limit -> refresh: Chưa
+refresh -> valid
+valid -> retry: Có
+valid -> stop: Không
 ```
 
 ### 5.1 Hàng đợi chống refresh đua nhau
 
 Vấn đề: nếu 5 request cùng nhận 401 một lúc, không xử lý khéo sẽ gọi `/auth/refresh` **5 lần song song** — gây xoay refresh token lung tung và có thể kích hoạt reuse-detection (thu hồi cả nhà). Giải pháp: chỉ cho **một** lần refresh chạy, các request khác chờ kết quả.
 
-```diagram
-THỜI ĐIỂM access hết hạn, 5 request đang bay:
-  req1 → 401 → khởi tạo refreshing (1 lần gọi /auth/refresh)
-  req2..5 → 401 → THẤY refreshing đã có → cùng await Promise đó (KHÔNG gọi thêm)
-  refresh xong → cả 5 lấy access mới → mỗi req retry chính nó
-  → đúng 1 lần gọi /auth/refresh cho cả chùm → không xoay token đua nhau
-```
+- Request đầu bắt đầu một lần refresh và lưu promise đang chạy.
+- Các request còn lại chờ cùng promise; không gửi refresh token song song.
+- Khi thành công, chỉ retry những thao tác phù hợp. Khi thất bại, giải phóng hàng đợi và xử lý hết phiên.
 
 ```javascript
 let refreshing = null;   // Promise refresh đang chạy (hoặc null)
@@ -291,16 +272,7 @@ export async function apiFetch(url, opts = {}, _retried = false) {
 
 ## 6. Quản lý phiên & đồng bộ đa tab
 
-```diagram
-Khởi động app (mở tab / F5):
-  access = null  →  thử POST /auth/refresh (cookie có thể còn)
-     │ thành công → có access → vào app (đã đăng nhập)
-     │ thất bại  → chưa/đã hết phiên → hiện màn login
-
-Logout:
-  POST /auth/logout (server xóa refresh + cookie)  →  clearAccess()  →  về /login
-  → phát tín hiệu cho các tab khác cùng logout (BroadcastChannel)
-```
+Khi mở tab hoặc reload, SPA chưa có access token trong memory. Thử khôi phục phiên theo thiết kế refresh; nếu phiên không còn hiệu lực, hiển thị màn hình đăng nhập thay vì lặp request.
 
 ```javascript
 // Khôi phục phiên khi app khởi động
@@ -337,12 +309,11 @@ Nhiều tab cùng gặp 401 lúc access hết hạn có thể cùng gọi <code>
 
 ## 7. Mobile: lưu token trong Keychain/Keystore
 
-```diagram
-iOS      → Keychain (mã hóa bởi OS, gắn thiết bị, tùy chọn Face/Touch ID)
-Android  → Keystore + EncryptedSharedPreferences
-RN       → expo-secure-store hoặc react-native-keychain (bọc 2 cái trên)
-TRÁNH    → AsyncStorage / UserDefaults / SharedPreferences thường (plaintext)
-```
+| Nền tảng | Dùng |
+| --- | --- |
+| iOS | Keychain |
+| Android | Secure storage sử dụng khóa trong Android Keystore |
+| React Native | Thư viện secure storage có backend phù hợp trên iOS và Android |
 
 ```javascript
 // React Native với expo-secure-store
@@ -538,34 +509,36 @@ Nên — mỗi lần refresh, server cấp refresh mới và vô hiệu cái cũ
 
 ## 13. Checklist SPA & mobile auth
 
-```diagram
-SPA (web):
-□ access ở memory (biến module), KHÔNG localStorage/sessionStorage/IndexedDB
-□ refresh ở cookie HttpOnly+Secure+SameSite (server quản lý)
-□ KHÔNG persist Redux/Context slice chứa token
-□ credentials:'include' / withCredentials khi gọi auth API
-□ silent refresh khi 401 + hàng đợi chống refresh đua nhau
-□ retry đúng 1 lần (_retried) tránh vòng lặp
-□ bootstrapSession() lúc khởi động; logout gọi server thu hồi
-□ đồng bộ logout đa tab (BroadcastChannel)
+**SPA (web)**
 
-MOBILE:
-□ refresh ở Keychain/Keystore (expo-secure-store), KHÔNG AsyncStorage
-□ access ở memory; đọc refresh để khôi phục khi mở app
-□ chỉ HTTPS + certificate pinning (SPKI + khóa dự phòng)
-□ không log token vào crash report/analytics
-□ cân nhắc sinh trắc học mở khóa token nhạy cảm
+- [ ] access ở memory (biến module), KHÔNG localStorage/sessionStorage/IndexedDB
+- [ ] refresh ở cookie HttpOnly+Secure+SameSite (server quản lý)
+- [ ] KHÔNG persist Redux/Context slice chứa token
+- [ ] credentials:'include' / withCredentials khi gọi auth API
+- [ ] silent refresh khi 401 + hàng đợi chống refresh đua nhau
+- [ ] retry đúng 1 lần (_retried) tránh vòng lặp
+- [ ] bootstrapSession() lúc khởi động; logout gọi server thu hồi
+- [ ] đồng bộ logout đa tab (BroadcastChannel)
 
-OAUTH:
-□ Authorization Code + PKCE (không Implicit)
-□ verifier giữ bí mật, chỉ gửi challenge khi xin code
-□ sinh + kiểm state (chống CSRF luồng đăng nhập)
+**MOBILE**
 
-CHUNG:
-□ XSS: CSP + sanitize/escape input (token nhạy cảm không nằm nơi JS đọc)
-□ Token không bao giờ trên URL/query
-□ Hạn chế script bên thứ ba; review supply-chain
-```
+- [ ] refresh ở Keychain/Keystore (expo-secure-store), KHÔNG AsyncStorage
+- [ ] access ở memory; đọc refresh để khôi phục khi mở app
+- [ ] chỉ HTTPS + certificate pinning (SPKI + khóa dự phòng)
+- [ ] không log token vào crash report/analytics
+- [ ] cân nhắc sinh trắc học mở khóa token nhạy cảm
+
+**OAUTH**
+
+- [ ] Authorization Code + PKCE (không Implicit)
+- [ ] verifier giữ bí mật, chỉ gửi challenge khi xin code
+- [ ] sinh + kiểm state (chống CSRF luồng đăng nhập)
+
+**CHUNG**
+
+- [ ] XSS: CSP + sanitize/escape input (token nhạy cảm không nằm nơi JS đọc)
+- [ ] Token không bao giờ trên URL/query
+- [ ] Hạn chế script bên thứ ba; review supply-chain
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Access ở memory, refresh ngoài tầm JS (cookie HttpOnly trên web / Keychain trên mobile), silent refresh có hàng đợi + retry 1 lần, OAuth dùng Authorization Code + PKCE + state.</b> Không có nơi an toàn tuyệt đối trên client — mục tiêu là giảm thiệt hại khi XSS xảy ra.

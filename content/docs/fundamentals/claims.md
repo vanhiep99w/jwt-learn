@@ -23,23 +23,11 @@ description: "Mổ xẻ claims: registered (iss/sub/aud/exp/nbf/iat/jti) vs publ
 
 Payload của JWT là một object JSON; mỗi cặp khoá–giá trị trong đó gọi là một **claim** (một "lời khẳng định"). `{"sub":"42"}` nghĩa là token *khẳng định* "chủ thể là user 42".
 
-```
-PAYLOAD = tập hợp các CLAIM = các lời khẳng định về chủ thể & token:
-   {"iss":"auth.shop", "sub":"42", "exp":1700003600, "role":"admin"}
-     │                  │           │                  │
-     "ai phát ra"       "về ai"     "hết hạn khi nào"  "quyền gì"
-```
+Ví dụ, trong `{"iss":"auth.shop","sub":"42","exp":1700003600,"role":"admin"}`, `iss` chỉ issuer, `sub` là chủ thể, `exp` là hạn dùng và `role` là claim do ứng dụng định nghĩa.
 
 Vì sao tên claim chuẩn lại cụt lủn (`sub`, `aud`, `exp`) chứ không phải `subject`, `audience`, `expiration`?
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  LÝ DO: JWT đi kèm MỌI request → mỗi byte payload nhân lên hàng triệu lần.│
-│     "exp" (3 ký tự) vs "expiration" (10) → tiết kiệm 7 byte MỖI token.    │
-│     RFC 7519 cố tình chọn tên 3 ký tự để token gọn nhất có thể.           │
-│  → đây cũng là triết lý chung: payload càng nhỏ càng tốt (xem §8).        │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Các tên chuẩn như `exp` và `sub` ngắn, giúp payload gọn khi token đi kèm request. Với claim tùy chọn dùng giữa nhiều tổ chức, ưu tiên tên tránh trùng hơn là rút ngắn bằng mọi giá.
 
 > [!IMPORTANT]
 > Claim chỉ là dữ liệu trong payload — và payload **đọc được, không mã hoá** (xem [Encoding vs Encryption](/fundamentals/encoding-vs-encryption/)). Giá trị của claim đến từ việc nó nằm trong vùng **được chữ ký bảo vệ**: sửa một claim làm hỏng chữ ký. Nên claim đáng tin *sau khi verify*, nhưng không bao giờ *bí mật*.
@@ -85,14 +73,11 @@ VÍ DỤ MỘT PAYLOAD CÓ CẢ BA LOẠI:
 | `iat` | Issued At | Phát lúc nào (epoch giây) | Tính tuổi token / sliding |
 | `jti` | JWT ID | Định danh duy nhất của token | Chống replay / denylist |
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  3 CLAIM ĐỊNH DANH NGỮ CẢNH (WHO/WHERE):  iss · sub · aud                 │
-│  3 CLAIM THỜI GIAN (WHEN):                exp · nbf · iat                 │
-│  1 CLAIM ĐỊNH DANH TOKEN (WHICH):         jti                             │
-│  → nhớ theo nhóm dễ hơn nhớ rời 7 cái.                                    │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Nhóm | Claims |
+| --- | --- |
+| Ngữ cảnh | `iss`, `sub`, `aud` |
+| Thời gian | `exp`, `nbf`, `iat` |
+| Định danh token | `jti` |
 
 > [!IMPORTANT]
 > Tất cả claim này **tùy chọn** theo RFC — JWT không bắt buộc có cái nào. Nhưng "tùy chọn theo chuẩn" không có nghĩa "tùy chọn cho bạn": một verifier an toàn nên **bắt buộc** `exp` (chống token sống mãi) và `aud`/`iss` (chống token dùng nhầm chỗ). Bỏ chúng là cả một họ lỗ hổng (xem [Common Vulnerabilities](/security/common-vulnerabilities/)).
@@ -141,15 +126,7 @@ iat = 1700000000   →  2023-11-14T22:13:20Z   (phát)
 exp - iat = 3600 giây = 60 phút  → TTL của token này là 1 giờ
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  LỖI KINH ĐIỂN: exp = Date.now()  (JavaScript trả MILI-giây!)             │
-│     Date.now()           = 1700000000000  (mili-giây)                     │
-│     epoch giây đúng       = 1700000000     (chia 1000)                    │
-│  → đặt exp = Date.now() → token "hết hạn" vào năm ~55000 → sống ~1700 năm!│
-│  ĐÚNG: exp = Math.floor(Date.now()/1000) + ttlGiây                        │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+`Date.now()` trả **mili-giây**, còn NumericDate dùng **giây** kể từ Unix epoch. Ví dụ, `1700000000000` ms đổi thành `1700000000` giây bằng `Math.floor(Date.now() / 1000)`.
 
 ```
 nbf (not before): token CHƯA hiệu lực trước mốc này.
@@ -169,15 +146,11 @@ CLOCK SKEW: đồng hồ các máy lệch nhau vài giây → token vừa phát 
 
 `jti` (JWT ID) là một chuỗi **duy nhất** cho mỗi token. Nó là mảnh ghép biến JWT stateless thành "có thể theo dõi/thu hồi từng cái".
 
-```
-jti dùng để:
-   ① CHỐNG REPLAY: lưu jti đã dùng → từ chối nếu thấy lại (token một-lần).
-   ② DENYLIST/THU HỒI: muốn revoke một token cụ thể → thêm jti vào denylist.
-   ③ AUDIT/TRUY VẾT: log jti → lần ra token nào gây ra hành động nào.
-
-   {"sub":"42","jti":"a1b2c3d4","exp":1700003600}
-                  └── duy nhất mỗi token (UUID/random) ──┘
-```
+| Dùng `jti` để | Cần thêm gì? |
+| --- | --- |
+| Chặn dùng lại token một lần | Lưu trạng thái đã dùng và kiểm nguyên tử; chỉ có `jti` không ngăn replay |
+| Thu hồi token cụ thể | Denylist hết hạn sau cửa sổ token còn được chấp nhận |
+| Liên kết sự kiện vận hành | Ghi ID theo chính sách dữ liệu; không log raw token |
 
 ```
 ĐÁNH ĐỔI: dùng jti để chống replay/denylist nghĩa là verifier phải TRA STORE
@@ -228,21 +201,8 @@ Câu hỏi thực dụng nhất: nhét gì vào claims? Nguyên tắc: **tối t
    → payload béo gấp ~10 lần tối thiểu, đi kèm MỌI request.
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  NÊN ĐẶT:                                                                 │
-│     • định danh: sub (+ iss)                                              │
-│     • ngữ cảnh:  aud                                                      │
-│     • thời gian: exp, iat (nbf nếu cần)                                   │
-│     • quyền Ở MỨC THÔ đủ để phân quyền nhanh: role / scope (vài giá trị)  │
-│                                                                           │
-│  KHÔNG NÊN ĐẶT:                                                           │
-│     • mật khẩu, secret, khoá  → lộ (payload đọc được)                     │
-│     • PII nhạy cảm: số CMND, thẻ, địa chỉ, sức khoẻ → lộ + ràng buộc luật │
-│     • dữ liệu hay đổi: số dư, giỏ hàng → claim là ảnh chụp đông cứng (§9) │
-│     • danh sách quyền CHI TIẾT dài dằng dặc → token phình, khó cập nhật   │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- **Nên có:** các claims cần thiết cho profile như issuer, subject, audience, thời hạn và scope tối thiểu.
+- **Không đưa vào JWS:** mật khẩu, secret và PII không cần thiết. Đọc dữ liệu động từ nguồn có thẩm quyền.
 
 ```
 QUYỀN: role thô trong token, chi tiết tra ngoài
@@ -268,17 +228,7 @@ t1..exp  user VẪN gửi JWT cũ ghi "role":"editor"
          → quyền trong TOKEN ≠ quyền trong DB cho tới khi token hết hạn.
 ```
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│  CLAIM = ẢNH CHỤP TẠI LÚC PHÁT, không phải "trạng thái hiện tại".          │
-│  Hệ quả: mọi thay đổi quyền/trạng thái chỉ có hiệu lực ở token PHÁT SAU đó.│
-│                                                                            │
-│  GIẢM ĐAU:                                                                 │
-│     • TTL access NGẮN → ảnh chụp cũ hết hạn nhanh (5–15')                  │
-│     • quyền nhạy cảm → kiểm TƯƠI ở resource server, đừng tin claim         │
-│     • cần thu hồi tức thì → denylist theo jti / tokensValidAfter           │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+Claim đã ký là ảnh chụp tại thời điểm cấp, không tự đổi khi user mất quyền. Giới hạn TTL và kiểm dữ liệu hiện tại ở những thao tác không được phép dùng quyền cũ.
 
 > [!IMPORTANT]
 > Quy tắc vàng: **đặt vào claim những gì đúng-tại-lúc-phát và ít đổi (danh tính, issuer); KHÔNG đặt thứ thay đổi liên tục hoặc cần chính xác tức thì (số dư, quyền nhạy cảm).** Với quyền quan trọng (xoá dữ liệu, chuyển tiền), luôn kiểm tươi ở server thay vì tin role trong token. Liên hệ TTL ở [Expiration & Renewal](/lifecycle/expiration-and-renewal/).
@@ -303,23 +253,9 @@ t1..exp  user VẪN gửi JWT cũ ghi "role":"editor"
 
 ## 11. Tóm tắt — Cheat sheet
 
-```
-┌─────────────────────────────── CLAIMS ────────────────────────────────────┐
-│                                                                           │
-│  BA LOẠI:  registered (iss,sub,aud,exp,nbf,iat,jti) · public (namespace)  │
-│            · private (tên tự đặt, nội bộ)                                 │
-│                                                                           │
-│  NHÓM REGISTERED:                                                         │
-│     WHO/WHERE  iss (ai phát) · sub (về ai) · aud (cho dịch vụ nào)        │
-│     WHEN       exp (hết hạn) · nbf (chưa hiệu lực) · iat (phát lúc nào)   │
-│     WHICH      jti (định danh token, chống replay/denylist)               │
-│                                                                           │
-│  ĐẶT:      định danh + ngữ cảnh + thời gian + quyền THÔ (role/scope)      │
-│  ĐỪNG ĐẶT: PII/secret · dữ liệu hay đổi · quyền chi tiết dài              │
-│                                                                           │
-│  NHỚ:  epoch GIÂY (không phải mili-giây) · claim = ẢNH CHỤP đông cứng     │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- Phân biệt registered, public và private claims trước khi thêm tên mới.
+- Kiểm ngữ cảnh `iss`/`sub`/`aud` và claims thời gian theo chính sách API.
+- Dùng `jti` nếu cần định danh từng token, nhưng thiết kế riêng dữ liệu thu hồi hoặc dùng một lần.
 
 ```
 3 NGUYÊN TẮC GHIM:

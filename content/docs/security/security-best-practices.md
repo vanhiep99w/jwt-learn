@@ -107,14 +107,12 @@ Mọi mục cụ thể bên dưới đều là hệ quả của bốn nguyên t�
 
 ## 5. Khi lưu token
 
-```
-□ access token  → MEMORY (biến JS) + gửi qua Authorization header.
-□ refresh token → cookie HttpOnly + Secure + SameSite=Strict/Lax, Path=/token.
-□ KHÔNG lưu token ở localStorage/sessionStorage/IndexedDB (JS đọc được → XSS trộm).
-□ KHÔNG persist token qua redux-persist/vuex-persist (vô tình ghi ra storage).
-□ Mobile: refresh → Keychain (iOS)/Keystore (Android); KHÔNG prefs plaintext.
-□ Nhạy cảm cao → cân nhắc BFF (token giữ ở server, trình duyệt chỉ có cookie phiên).
-```
+- [ ] access token  → MEMORY (biến JS) + gửi qua Authorization header.
+- [ ] refresh token → cookie HttpOnly + Secure + SameSite=Strict/Lax, Path=/token.
+- [ ] KHÔNG lưu token ở localStorage/sessionStorage/IndexedDB (JS đọc được → XSS trộm).
+- [ ] KHÔNG persist token qua redux-persist/vuex-persist (vô tình ghi ra storage).
+- [ ] Mobile: refresh → Keychain (iOS)/Keystore (Android); KHÔNG prefs plaintext.
+- [ ] Nhạy cảm cao → cân nhắc BFF (token giữ ở server, trình duyệt chỉ có cookie phiên).
 
 ```
 Áp nguyên tắc:
@@ -334,15 +332,7 @@ LỘ TRÌNH NÂNG CẤP (ưu tiên rủi ro cao trước, làm dần không down
     → xem chi tiết overlap window ở Key Rotation
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  NGUYÊN TẮC NÂNG CẤP KHÔNG DOWNTIME:                                       │
-│    "chấp nhận CŨ + MỚI trong cửa sổ chuyển tiếp → khi mới phổ biến thì gỡ   │
-│     cũ". Áp cho khóa (overlap kid), nơi lưu (hỗ trợ cả 2), TTL (siết dần).  │
-│  RỦI RO: siết quá nhanh → user bị 401 hàng loạt; siết quá chậm → lỗ hổng    │
-│     tồn tại lâu. Theo dõi metric verify_failures trong mỗi đợt siết.        │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Để đổi policy, chuẩn bị verifier trước, chuyển bên cấp hoặc client sau rồi thu hẹp đường cũ. Giữ các profile tách biệt trong cửa sổ chuyển tiếp; không nới kiểm tra toàn cục chỉ để hỗ trợ migration.
 
 > [!WARNING]
 > Cám dỗ lớn nhất khi vá hệ đang chạy là "đổi hết một lúc cho xong". Với thay đổi đụng token đang sống (rút TTL, đổi nơi lưu, xoay khóa), làm đột ngột sẽ đá toàn bộ user ra (401 hàng loạt) hoặc mất phiên. Luôn dùng **cửa sổ chuyển tiếp chấp nhận cả cũ lẫn mới**, theo dõi `verify_failures`, rồi gỡ đường cũ khi an toàn. Ngoại lệ: nếu đang bị tấn công chủ động (khóa lộ), xoay khẩn + buộc re-login là chấp nhận được dù gây gián đoạn.
@@ -373,26 +363,10 @@ KHI REVIEW CODE LIÊN QUAN JWT, SOÁT:
 
 ## 14. Tóm tắt — Cheat sheet
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│  4 NGUYÊN TẮC: ① least privilege ② defense in depth                       │
-│               ③ secure by default ④ fail closed                          │
-│                                                                            │
-│  THEO GIAI ĐOẠN:                                                          │
-│   KHÓA   : RS/ES cho phân tán; secret ≥256-bit; KMS/HSM; kid + xoay khóa  │
-│   CẤP    : sau xác thực; quyền tươi; claims tối thiểu; TTL ngắn; alg cố định│
-│   TRUYỀN : TLS+HSTS; token ở header (KHÔNG URL); không log token          │
-│   LƯU    : access→memory; refresh→httpOnly+Secure+SameSite; KHÔNG localStorage│
-│   VERIFY : allowlist alg; ghim iss+aud; bắt buộc exp+leeway; verify≠decode;│
-│            khóa từ nguồn tin cậy; fail-closed                             │
-│   THU HỒI: TTL ngắn + refresh rotation/reuse + denylist + valid_after     │
-│   VẬN HÀNH: audit log (không token); metric+cảnh báo; cache JWKS; xoay khóa│
-│                                                                            │
-│  80/20 VERIFY: algorithms:['RS256'] + {issuer,audience} + luôn verify     │
-│  PHÂN TẦNG: nền cho mọi hệ; leo thang (rotation→denylist→BFF→DPoP) theo   │
-│             mức nhạy cảm — đừng over-engineer hệ thường.                  │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+- **Cấp:** scope, audience, claims và TTL tối thiểu.
+- **Truyền/lưu:** TLS, không log credential, dùng cơ chế lưu phù hợp với client.
+- **Verify:** policy tin cậy, kiểm chữ ký và claims, fail closed khi không xác minh được.
+- **Sau khi cấp:** thu hồi khi cần và giám sát lỗi mà không ghi raw token.
 
 **3 nguyên tắc xương sống:**
 

@@ -34,14 +34,10 @@ description: "Hướng dẫn chi tiết đọc, decode, verify và troubleshoot 
 
 Debug JWT khác debug logic thường ở một điểm cốt lõi: **một token nhìn "đúng" hoàn toàn vẫn có thể bị từ chối**. Một chuỗi decode ra header/payload đẹp đẽ, chữ ký "verified" trên jwt.io, vẫn trả `401` ở server — vì server kiểm tra nhiều hơn chữ ký rất nhiều: `exp`, `nbf`, `iss`, `aud`, thuật toán, đúng khóa, và cả việc token đã bị thu hồi hay chưa.
 
-```diagram
-        Bạn nhìn thấy:                       Sự thật ở server:
-   ┌────────────────────┐         ┌──────────────────────────────────┐
-   │ jwt.io: "verified" │  ──✗──▶ │ 401: aud="api.billing" nhưng      │
-   │ payload đủ claim   │         │      service này là "api.orders"  │
-   │ chữ ký hợp lệ      │         │ (jwt.io KHÔNG kiểm aud/iss/exp)   │
-   └────────────────────┘         └──────────────────────────────────┘
-```
+| Bạn đã kiểm | API còn kiểm gì? |
+| --- | --- |
+| Chữ ký khớp với khóa thử | Khóa tin cậy của đúng issuer và policy thuật toán |
+| Payload có `aud=api.billing` | API Orders chỉ chấp nhận audience của nó; chữ ký đúng vẫn có thể trả `401` |
 
 Vì vậy việc debug JWT thực chất là **khoanh vùng lỗi nằm ở tầng nào** rồi mới sửa, thay vì nới lỏng cấu hình "cho chạy". Doc này cho bạn: cách đọc token bằng tay, bản đồ mã lỗi của các thư viện phổ biến, một quy trình điều tra lặp lại được, và các bẫy hay gặp nhất (clock skew, sai `kid`, lệch `aud`/`iss`).
 
@@ -56,16 +52,7 @@ Vì vậy việc debug JWT thực chất là **khoanh vùng lỗi nằm ở tầ
 
 Một JWT (dạng compact JWS) là **3 đoạn Base64URL** nối bằng dấu chấm:
 
-```diagram
-  header                 payload                         signature
-┌─────────┐ . ┌────────────────────────┐ . ┌────────────────────────┐
-│ {alg,   │   │ {sub, aud, iss, iat,   │   │ HMAC/RSA/ECDSA bytes    │
-│  kid,   │   │  exp, jti, scope...}   │   │ của (header.payload)    │
-│  typ}   │   │                        │   │ → Base64URL             │
-└─────────┘   └────────────────────────┘   └────────────────────────┘
-   đọc được      đọc được (KHÔNG mã hóa)        KHÔNG "đọc" được,
-                                                  chỉ để VERIFY
-```
+Một JWS Compact có `header.payload.signature`. Header và payload là JSON Base64URL; phần signature là bytes chữ ký hoặc MAC đã encode, không phải JSON.
 
 Hai phần đầu **chỉ là encoding, không phải mã hóa** — bất kỳ ai có token cũng đọc được. Phần ba là chữ ký nhị phân, không có nghĩa khi "đọc", chỉ dùng để verify.
 
@@ -122,16 +109,7 @@ date -r 1750000900     # macOS
 date +%s               # epoch hiện tại để so sánh với exp
 ```
 
-```diagram
-  iat = 1750000000  (cấp lúc)        exp = 1750000900  (hết hạn)
-   │                                  │
-   ▼                                  ▼
-   ├──────────── token sống ──────────┤
-        TTL = exp - iat = 900s = 15 phút
-
-  Nếu now > exp        → "jwt expired"
-  Nếu now < nbf        → "jwt not active yet"
-```
+Ví dụ `iat = 1750000000`, `exp = 1750000900`: TTL là 900 giây. Nếu có `nbf` sau `iat`, token chỉ có thể được chấp nhận từ `nbf`.
 
 <Callout type="error" title="Bẫy mili-giây kinh điển">
 Trong JS, <code>Date.now()</code> trả về <b>mili-giây</b>. Nếu đặt <code>exp: Date.now() + 900000</code>, bạn vừa tạo một token "hết hạn" sau ~1700 <i>năm</i>. Luôn dùng giây: <code>Math.floor(Date.now()/1000) + 900</code>. Khi debug thấy <code>exp</code> là một số 13 chữ số (vd <code>1750000900000</code>) thay vì 10 chữ số → chính là lỗi này.
@@ -143,22 +121,10 @@ Trong JS, <code>Date.now()</code> trả về <b>mili-giây</b>. Nếu đặt <co
 
 Đây là cái bẫy phổ biến nhất, đáng tách riêng vì nó vừa gây bug vừa gây lỗ hổng.
 
-```diagram
-╭───────────────────────────────────────────────────────────────────────╮
-│  decode(token)                                                          │
-│    • CHỈ Base64URL-decode header + payload                              │
-│    • KHÔNG kiểm chữ ký, KHÔNG kiểm exp/aud/iss                          │
-│    • input là chuỗi do CLIENT gửi → KHÔNG đáng tin                      │
-│    → DÙNG ĐỂ: đọc/debug/log chẩn đoán                                   │
-│    → TUYỆT ĐỐI KHÔNG dùng để phân quyền                                 │
-│                                                                         │
-│  verify(token, key, { algorithms, issuer, audience })                   │
-│    • kiểm chữ ký bằng đúng khóa + alg trong allowlist                   │
-│    • kiểm exp + nbf + iss + aud                                         │
-│    • throw nếu bất kỳ cổng nào fail                                     │
-│    → DÙNG ĐỂ: QUYẾT ĐỊNH cho phép hay từ chối                           │
-╰───────────────────────────────────────────────────────────────────────╯
-```
+| Thao tác | Kết quả |
+| --- | --- |
+| Decode | Đọc header/payload chưa đáng tin, không kiểm chữ ký |
+| Verify theo profile | Kiểm chữ ký, thuật toán và claims cần thiết; chưa phải quyết định phân quyền |
 
 ```javascript
 import { decodeJwt, jwtVerify } from 'jose';
@@ -366,14 +332,7 @@ Lỗi ở **tầng khóa**, do xoay khóa không có overlap window đủ dài: 
 
 `jwt expired` hoặc `jwt not active` **ngay sau khi vừa cấp token** gần như luôn là lệch đồng hồ giữa máy issuer và máy verifier.
 
-```diagram
-  Issuer cấp token (đồng hồ issuer)        Verifier kiểm (đồng hồ verifier)
-        iat=1000, exp=1900                       now = 985  (chậm 15s)
-                                          → nbf/iat "ở tương lai" → "not active"
-
-        iat=1000, exp=1900                       now = 1915 (nhanh 15s)
-                                          → đã qua exp dù token vừa cấp → "expired"
-```
+Nếu issuer đặt cả `iat` và `nbf` là 1000, verifier có `now = 985` sẽ thấy token chưa hiệu lực nếu thiếu leeway. `iat` chỉ kích hoạt kiểm tra riêng nếu verifier cấu hình. So đồng hồ hai máy trước khi sửa policy.
 
 ```javascript
 // Cho phép lệch ±30-60s — KHÔNG nới exp dài ra "cho chạy"
@@ -387,15 +346,9 @@ await jwtVerify(token, key, { algorithms: ['RS256'], clockTolerance: '30s' });
 
 Khi gặp `invalid signature`, tách thành ba khả năng và loại trừ:
 
-```diagram
-"invalid signature"
-   ├── (a) sai KHÓA: verifier dùng khóa khác khóa đã ký
-   │        → so kid header với khóa đang dùng; RS256 phải dùng PUBLIC key
-   ├── (b) kid không có trong JWKS
-   │        → curl JWKS endpoint, kiểm kid tồn tại; cache cũ?
-   └── (c) token bị SỬA (header/payload đổi sau khi ký)
-            → hiếm khi do người dùng thật; nghi tấn công nếu thấy hàng loạt
-```
+- Xác nhận khóa đang dùng phù hợp với issuer, thuật toán và `kid`.
+- Kiểm cache JWKS có chứa public key mới và refresh có thành công.
+- Kiểm token đã bị cắt, thêm ký tự hoặc chỉnh sửa sau khi cấp. Không thu thập raw token production trong log.
 
 ```bash
 # Kiểm kid của token có trong JWKS không
@@ -472,16 +425,11 @@ import("jose").then(async ({ jwtVerify, createRemoteJWKSet }) => {
 
 Debug là lúc dễ vô tình rò token nhất: paste vào chat, log ra console, đính kèm ticket.
 
-```diagram
-□ KHÔNG paste token PRODUCTION thật lên jwt.io / web bên thứ ba
-   → token còn hạn = ai thấy cũng đăng nhập được; decode OFFLINE hoặc dùng token test
-□ KHÔNG log nguyên token (access/refresh) ra console/file/APM
-   → nếu cần, chỉ log jti + sub + exp + reason, KHÔNG log chuỗi token
-□ KHÔNG dán token vào ticket/Slack/PR/issue
-   → coi token như mật khẩu tạm thời
-□ Sau khi debug với token thật → cân nhắc revoke nó
-□ Khi screenshot: chừa header (alg/kid để biết bối cảnh), che payload + signature
-```
+- [ ] KHÔNG paste token PRODUCTION thật lên jwt.io / web bên thứ ba → token còn hạn = ai thấy cũng đăng nhập được; decode OFFLINE hoặc dùng token test
+- [ ] KHÔNG log nguyên token (access/refresh) ra console/file/APM → nếu cần, chỉ log jti + sub + exp + reason, KHÔNG log chuỗi token
+- [ ] KHÔNG dán token vào ticket/Slack/PR/issue → coi token như mật khẩu tạm thời
+- [ ] Sau khi debug với token thật → cân nhắc revoke nó
+- [ ] Khi screenshot: chừa header (alg/kid để biết bối cảnh), che payload + signature
 
 ```javascript
 // Helper an toàn: che token khi buộc phải in trong log debug
@@ -496,20 +444,19 @@ logger.debug('verify failed', { token: mask(token), reason: err.code });
 
 ## 11. Checklist debug nhanh
 
-```diagram
-KHI MỘT TOKEN BỊ TỪ CHỐI, SOÁT THEO THỨ TỰ (dừng ở dòng đầu tiên fail):
-□ Token gửi đi có ĐÚNG là token bạn nghĩ? (bắt Network/proxy thật)
-□ Header Authorization đúng dạng "Bearer <token>"? (không thừa/thiếu/2 dấu cách)
-□ Split ra đúng 3 phần ngăn bằng "."?
-□ alg trong header ∈ allowlist của verifier? (không phải none/alg lạ)
-□ kid trong header tồn tại trong JWKS/keystore? (curl JWKS kiểm)
-□ Chữ ký verify được bằng đúng khóa? (test riêng, tạm bỏ claim; RS256 dùng PUBLIC key)
-□ exp còn hạn? (decode + so date +%s) — nghi clock skew thì thêm clockTolerance
-□ iss khớp env (prod/staging)? aud khớp service này?
-□ Token có bị revoke / trước tokensValidAfter không?
-□ Vẫn fail dù mọi cổng OK → lỗi AUTHORIZATION (scope/role), KHÔNG phải JWT
-□ 401 chập chờn → nghi node/replica lệch (JWKS cache / env / deploy)
-```
+**KHI MỘT TOKEN BỊ TỪ CHỐI, SOÁT THEO THỨ TỰ (dừng ở dòng đầu tiên fail)**
+
+- [ ] Token gửi đi có ĐÚNG là token bạn nghĩ? (bắt Network/proxy thật)
+- [ ] Header Authorization đúng dạng "Bearer \<token\>"? (không thừa/thiếu/2 dấu cách)
+- [ ] Split ra đúng 3 phần ngăn bằng "."?
+- [ ] alg trong header ∈ allowlist của verifier? (không phải none/alg lạ)
+- [ ] kid trong header tồn tại trong JWKS/keystore? (curl JWKS kiểm)
+- [ ] Chữ ký verify được bằng đúng khóa? (test riêng, tạm bỏ claim; RS256 dùng PUBLIC key)
+- [ ] exp còn hạn? (decode + so date +%s) — nghi clock skew thì thêm clockTolerance
+- [ ] iss khớp env (prod/staging)? aud khớp service này?
+- [ ] Token có bị revoke / trước tokensValidAfter không?
+- [ ] Vẫn fail dù mọi cổng OK → lỗi AUTHORIZATION (scope/role), KHÔNG phải JWT
+- [ ] 401 chập chờn → nghi node/replica lệch (JWKS cache / env / deploy)
 
 <Callout type="success" title="Nguyên tắc gốc">
 ~90% bug JWT khi dev rơi vào năm nhóm: <b>sai khóa/kid</b>, <b>clock skew (exp/nbf)</b>, <b>lệch aud/iss giữa môi trường</b>, <b>nhầm decode với verify</b>, và <b>node/replica không đồng bộ</b>. Khoanh đúng nhóm trước khi sửa — và đừng bao giờ nới lỏng cấu hình bảo mật (bỏ allowlist alg, kéo dài exp, tắt kiểm aud) chỉ để "cho chạy".

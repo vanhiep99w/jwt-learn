@@ -44,17 +44,10 @@ Tim bạn chìm. Signing key JWT production — cái key dùng ký **mọi acces
 
 Và đây là phần tồi tệ nhất: bạn chưa biết leak này tồn tại từ bao giờ. Commit hiện tại bị bot bắt, nhưng `git log` cho thấy cùng file `keys/prod-signing.pem` đã được push **3 lần trước đó** trong 2 tháng — chỉ là lần này format trigger được pattern của bot. Có thể key đã nằm ngoài 60 ngày rồi.
 
-```diagram
-   Dòng thời gian thực:
-   ──────────────────────────────────────────────▶ thời gian
-      │                │              │         │
-   key leak      key leak        key leak    BOT BẮT
-   (60 ngày trc)  (40 ngày)      (14 ngày)   (T+0 — lúc này)
-                                                        │
-                                                        ▼
-                                               Bạn đang đọc alert này
-                                               KHÔNG BIẾT leak từ bao giờ
-```
+| Mốc giả định | Dấu hiệu |
+| --- | --- |
+| T−60, T−40 và T−14 ngày | Tìm thấy ba lần khóa xuất hiện trong lịch sử commit |
+| T+0 | Bot báo lộ khóa; dùng lần xuất hiện sớm nhất đã biết để bắt đầu khoanh vùng, không lấy giờ alert làm giờ bắt đầu lộ |
 
 <Callout type="error" title="SEV-1 — signing key leak">
 
@@ -73,27 +66,7 @@ Lưu ý: trong **60 ngày** từ lần leak đầu tiên, nếu attacker đã t�
 
 Không phải leak nào cũng giống nhau. Cách xử **phụ thuộc vào cái gì bị lộ**:
 
-```diagram
-   ┌─────────────────────────────────────────────────────────────┐
-   │                  CÁI GÌ BỊ LỘ?                              │
-   └───────────────────────┬─────────────────────────────────────┘
-                           │
-            ┌──────────────┴──────────────┐
-            ▼                              ▼
-   ┌─────────────────────┐     ┌──────────────────────┐
-   │ A. SIGNING KEY leak │     │ B. ACCESS TOKEN leak │
-   │  (private key JWT)  │     │  (1 token cụ thể)    │
-   └──────────┬──────────┘     └──────────┬───────────┘
-              │                           │
-   Mức:       │                   Mức:    │
-   SEV-1 █████│                SEV-2/3 ██ │
-   toàn hệ thống                       1 user / 1 session
-              │                           │
-              ▼                           ▼
-   Rotate key (cấp key mới)      Revoke token (denylist jti)
-   Revoke key cũ                 Có thể chờ token hết hạn (nếu exp gần)
-   Force re-login toàn user      Force re-login 1 user (nếu cần)
-```
+Trước tiên xác định lộ **khóa ký** hay **một credential cụ thể**. Hai sự cố có thể đều sinh request trông hợp lệ, nhưng phạm vi ảnh hưởng và cách vô hiệu khác nhau.
 
 Bảng so sánh nhanh — định nghĩa mức độ nghiêm trọng và cách xử ban đầu:
 
@@ -115,34 +88,15 @@ Lỗi nguy hiểm nhất lúc nổ là **co signing key leak như access token l
 
 ## 3. Timeline sự cố — từ T+0 đến T+24h
 
-Đây là timeline thực tế của một incident SEV-1 signing key leak. Dùng làm mốc — thời gian thực có thể chênh ±30 phút, nhưng **thứ tự các bước là bất di bất dịch**: Contain → Rotate → Blast radius → Communicate → Post-mortem.
+Đây là timeline giả định cho sự cố lộ signing key, không phải SLA. Cô lập và vô hiệu khóa bị ảnh hưởng là ưu tiên; khoanh vùng và liên lạc có thể tiến hành song song.
 
-```diagram
-   T+0          T+15m        T+1h         T+4h         T+24h
-    │            │            │            │            │
-    ▼            ▼            ▼            ▼            ▼
-  Phát hiện →  Triage →    Rotate →    Revoke →    Post-mortem
-  alert        declare      key mới     key cũ      RCA + fix
-               SEV-1                    hoàn toàn   permanent
-    │            │            │            │            │
-    │            │            │            │            └─ root cause
-    │            │            │            │               tooling, viết
-    │            │            │            │               report, announce
-    │            │            │            │
-    │            │            │            └─ old key off
-    │            │            │               JWKS, denylist
-    │            │            │               hết old token
-    │            │            │
-    │            │            └─ new key live, JWKS
-    │            │               có 2 key (overlap),
-    │            │               user cũ vẫn login OK
-    │            │
-    │            └─ xác nhận leak thật, paging,
-    │               tạo war room, freeze deploy
-    │
-    └─ bot/sentry/user báo.
-       Đừng vội tin — verify trước
-```
+| Mốc minh họa, không phải SLA | Việc cần làm |
+| --- | --- |
+| T+0 | Nhận alert, giữ bằng chứng và bắt đầu cô lập |
+| T+15 phút | Triage, xác nhận phạm vi sơ bộ và gọi người chịu trách nhiệm |
+| T+1 giờ | Đưa khóa thay thế vào sử dụng nếu đủ điều kiện; kiểm verifier nhận khóa mới |
+| Càng sớm càng tốt | Ngừng tin khóa lộ theo runbook; kiểm cả cache, không mặc định đợi tới T+4 giờ |
+| T+24 giờ (ví dụ) | Tiếp tục khoanh vùng, báo cáo và lập kế hoạch khắc phục |
 
 Chi tiết từng mốc:
 
@@ -211,23 +165,7 @@ Contain là biện pháp khẩn cấp, **không phải giải pháp**. Key mới
 
 Contain cầm máu; Rotate là **thay máu**. Đây là lúc thực hiện rotation đúng quy trình, với overlap window để không break user.
 
-```diagram
-   ROTATION với OVERLAP WINDOW (xem /cryptography/key-rotation/):
-
-   Trạng thái JWKS theo thời gian:
-   ──────────────────────────────────────────────▶
-        │            │              │         │
-     t0 rotate   t0+1h         t0+24h     t0+24h+TTLmax
-        │            │              │         │
-   JWKS: {old}   {old,new}      {new}      {new}
-   old: sign+verify  verify-only  ----     ----
-   new: ----          sign+verify  sign+verify  sign+verify
-
-   • t0:        publish key mới vào JWKS (client cache lại). old vẫn sign+verify.
-   • t0+1h:     chuyển SIGN sang key mới. old chỉ verify (cho token đã cấp).
-   • t0+24h:    gỡ old khỏi JWKS. Mọi token old → fail → user re-login.
-   • t0+24h+TTL: an toàn — không token old nào còn sống.
-```
+Quy trình định kỳ giữ hai public key để không làm gãy token cũ. Trong sự cố khóa lộ, khoảng chờ chỉ để cutover có kiểm soát; không giữ khóa lộ qua hết TTL theo mặc định. Dùng phương án chặn `kid` tại verifier nếu cache chưa cập nhật.
 
 Các bước rotate key (chi tiết ở [Kịch bản A](#5-kịch-bản-a--signing-key-bị-commit-lên-github)):
 
@@ -296,19 +234,9 @@ ORDER BY created_at;
 
 Kết quả bước này cho biết: **ai cần được notify** (user bị mạo danh) và **data nào đã bị trộm** (báo cáo GDPR nếu PII).
 
-```diagram
-   KẾT QUẢ BLAST-RADIUS → HÀNH ĐỘNG:
-
-   Tìm thấy tokenđáng nghi?  ──── CÓ ───▶ Notify user bị mạo danh
-                                    Audit data họ truy cập
-                                    Đo lường thiệt hại (PII? financial?)
-                          │
-                          └── KHÔNG ─▶ "Không có dấu hiệu lợi dụng"
-                                       Vẫn rotate (phòng trường hợp attacker
-                                       chưa kịp dùng), vẫn communicate minh bạch
-
-   Báo cáo GDPR (nếu PII bị lộ): 72h từ khi BIẾT → clock chạy từ T+0!
-```
+- Nếu thấy dấu hiệu bị dùng trái phép, khoanh vùng dữ liệu và phiên rồi phối hợp thông báo theo quy trình.
+- Nếu chưa thấy dấu hiệu, ghi rõ phạm vi và giới hạn quan sát; vẫn cô lập và xoay credential đã lộ.
+- Xác định nghĩa vụ và hạn thông báo cùng pháp chế hoặc DPO; đừng suy ra SLA chung chỉ từ giờ alert.
 
 ### 4.4. Bước 4 — Communicate: thông báo user và stakeholder
 
@@ -443,20 +371,10 @@ T+24h   POST-MORTEM nhỏ: tại sao log full header?
         Fix: redact middleware, không log Authorization bao giờ.
 ```
 
-```diagram
-   Khác biệt chính vs Kịch bản A:
-
-   Kịch bản A (key leak):               Kịch bản B (token leak):
-   ┌────────────────────┐               ┌────────────────────┐
-   │ Attacker ký token  │               │ Attacker có 1 token│
-   │ mới liên tục       │               │ → dùng đến khi hết │
-   │ → không bao giờ    │               │   hạn hoặc revoke  │
-   │   tự dừng          │               └────────────────────┘
-   └────────────────────┘               Chặn = denylist 1 jti
-   Chặn = rotate key (cấp             Phục hồi = phút
-   key mới, revoke key cũ)
-   Phục hồi = giờ-ngày
-```
+| Bị lộ | Hành động ưu tiên |
+| --- | --- |
+| Khóa ký | Xoay khóa và chấm dứt việc tin khóa cũ; đánh giá phạm vi mọi token do khóa đó ký |
+| Một access token | Vô hiệu token hoặc phiên cụ thể nếu có cơ chế; đánh giá thời gian còn lại và quyền của token |
 
 > [!IMPORTANT]
 > **Access token có `jti` thì revoke được; không có `jti` thì KHÔNG revoke được** (bạn không có gì để denylist). Đây là lý do **mọi access token phải có `jti`** — xem [revocation và logout](/lifecycle/revocation-and-logout/). Nếu token của bạn không có `jti` mà bị leak, cách duy nhất là **đợi hết hạn** (nếu exp gần) hoặc **rotate signing key** (rất tốn kém, ảnh hưởng toàn user — chỉ làm nếu token leak có quyền nhạy cảm).
@@ -535,27 +453,12 @@ Denylist `jti` phù hợp khi access token TTL ngắn (5-15 phút) — Redis TTL
 
 Rotate key mà **gây kick toàn user ngay lập tức** là lỗi kinh điển. Đúng cách: **overlap window** — publish cả key cũ và mới trong JWKS, đủ lâu cho client fetch key mới, rồi mới gỡ key cũ.
 
-```diagram
-   JWKS (public, fetch tại /.well-known/jwks.json) theo thời gian:
-
-   T+0:       { "keys": [ {kid:"old", ...} ] }
-                                          ← key leak phát hiện
-
-   T+30m:     { "keys": [ {kid:"old"}, {kid:"new"} ] }
-                                          ← publish key mới (verify cả 2)
-                                              client bắt đầu fetch & cache new
-
-   T+1h:      { "keys": [ {kid:"old"}, {kid:"new"} ] }
-              SIGN = new                   ← ký token mới bằng new
-                                          old chỉ verify (cho token đã cấp)
-
-   T+1h+TTL:  { "keys": [ {kid:"new"} ] }
-                                          ← gỡ old khỏi JWKS
-                                              mọi token old → fail verify
-                                              → force re-login
-
-   TTL = max TTL của access token (vd 15 phút → overlap ~1h15m)
-```
+| Giai đoạn | JWKS và verifier |
+| --- | --- |
+| Phát hiện | Xác nhận `kid` lộ và ghi lại verifier hiện tin khóa nào |
+| Cutover | Công bố public key mới, kiểm verifier lấy được và đổi khóa ký |
+| Vô hiệu | Gỡ public key lộ, dùng cấu hình khẩn nếu cache có thể tiếp tục tin khóa đó |
+| Xác nhận | Kiểm token dùng khóa cũ bị từ chối và token hợp lệ của khóa mới vẫn hoạt động |
 
 ```python
 # build_jwks.py — build JWKS với nhiều kid, publish lên CDN/static host
@@ -589,27 +492,9 @@ def build_jwks(keys: list[dict]) -> dict:
 
 Trường hợp xấu nhất của Kịch bản B: token leak **không có `jti`** (hoặc denylist chưa có), và token còn TTL dài. Bạn không denylist được. Cách duy nhất: **rotate signing key** để token đó (và mọi token khác) invalid → user phải re-login.
 
-```diagram
-   FORCE RE-LOGIN TOÀN USER (cách đắt nhất):
-
-   Token leak không revoke được
-            │
-            ▼
-   Rotate signing key (gỡ old khỏi JWKS)
-            │
-            ▼
-   MỌI token (kể cả user thật) → fail verify
-            │
-            ▼
-   Toàn user bị kick, phải login lại (token mới ký bằng key mới)
-            │
-            ▼
-   User authentic → auth server ký token mới bằng key mới ✓
-   Attacker (có token leak) → token đó cũng fail ✗ (nhưng có thể tự ký nếu có key!)
-
-   ⚠ Nếu leak là KEY (không phải token): force re-login KHÔNG đủ
-     vì attacker có key → tự ký token mới. Phải rotate key (Bước 2 đầy đủ).
-```
+- Chỉ buộc đăng nhập lại trên diện rộng nếu không thể giới hạn phạm vi bằng cách vô hiệu token hoặc phiên cụ thể.
+- Vô hiệu các phiên refresh bị ảnh hưởng và kiểm hiệu lực access token riêng tại API.
+- Chuẩn bị thông báo, hỗ trợ người dùng và theo dõi tải lên hệ thống đăng nhập.
 
 <Callout type="error" title="Force re-login không thay thế rotate key">
 
@@ -807,31 +692,10 @@ Hai ADR quan trọng nhất cho incident response: **rotation tooling** và **de
 
 **Leak JWT = Contain → Rotate → Blast radius → Communicate → Post-mortem. Thứ tự bất di bất dịch.**
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────╮
-│           INCIDENT RESPONSE — JWT LEAK — RUNBOOK                     │
-│                                                                      │
-│  CÂU HỎI ĐẦU TIÊN: cái gì bị lộ?                                     │
-│     • Signing key  → SEV-1, rotate key, revoke key cũ                │
-│     • Access token → SEV-2/3, denylist jti (hoặc chờ exp)            │
-│                                                                      │
-│  5 BƯỚC (theo thứ tự):                                               │
-│     1. CONTAIN     — key cũ ngừng ký; denylist jti token leak        │
-│     2. ROTATE      — key mới vault; JWKS overlap; switch sign        │
-│     3. BLAST RADIUS— audit log 60 ngày: ai lợi dụng? data nào?       │
-│     4. COMMUNICATE — notify user (T+6h), GDPR 72h clock từ T+0       │
-│     5. POST-MORTEM — RCA blameless; fix permanent (CI, drill)        │
-│                                                                      │
-│  TIMLINE MỤC TIÊU:                                                   │
-│     T+15m declare SEV1   T+1h rotate    T+4h revoke old key          │
-│     T+6h notify user     T+24h post-mortem                           │
-│                                                                      │
-│  KHÔNG LÀM:                                                          │
-│     ✗ force-push thay rotate  ✗ im lặng/giấu                         │
-│     ✗ tìm thủ phạm trước contain ✗ rotate không overlap              │
-│     ✗ "không data bị lộ" khi chưa blast-radius                       │
-╰──────────────────────────────────────────────────────────────────────╯
-```
+- **Cô lập:** xác định credential lộ, dừng phát hành bằng khóa bị ảnh hưởng, giữ bằng chứng.
+- **Vô hiệu:** xoay khóa hoặc thu hồi token/phiên theo phạm vi; xác nhận verifier thực sự từ chối.
+- **Điều tra và thông báo:** xác định dữ liệu, tài khoản và mốc thời gian; lưu quyết định.
+- **Hậu kiểm:** kiểm root cause, cảnh báo, chính sách không log token và khả năng diễn tập.
 
 **5 nguyên tắc bất di bất dịch:**
 

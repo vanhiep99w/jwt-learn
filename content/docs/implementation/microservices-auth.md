@@ -44,19 +44,10 @@ Hướng an toàn là **zero-trust**: mỗi service tự verify token (chữ ký
 
 ## 2. Tổng quan: hai trục danh tính
 
-```diagram
-╭───────────────────────────────────────────────────────────────────────────╮
-│   HAI LOẠI DANH TÍNH CÙNG TỒN TẠI TRONG MỖI REQUEST NỘI BỘ                 │
-│                                                                            │
-│   DANH TÍNH NGƯỜI DÙNG               DANH TÍNH SERVICE                       │
-│   "ai bấm nút?"                       "service nào đang gọi?"                │
-│   mang qua: user JWT (sub=U123)       mang qua: service token / mTLS cert    │
-│   dùng để: phân quyền theo user       dùng để: kiểm "service nào được gọi"   │
-│                                                                            │
-│   vd: payment-svc cần biết CẢ                                              │
-│       "order-svc gọi tôi" (service)  +  "thay mặt U123" (user)             │
-╰───────────────────────────────────────────────────────────────────────────╯
-```
+| Danh tính | Trả lời câu hỏi | Kiểm ở đâu? |
+| --- | --- | --- |
+| Người dùng | Ai yêu cầu thao tác, có quyền gì? | Từ token đã verify và policy của thao tác |
+| Service | Workload nào đang gọi mình? | Từ mTLS hoặc service credential đã verify |
 
 > [!IMPORTANT]
 > Đừng trộn lẫn hai trục: **danh tính người dùng** (ai bấm nút — mang qua user JWT) và **danh tính service** (service nào đang gọi — mang qua service token/mTLS). Một request có thể cần cả hai. Doc này tách bạch và chỉ cách kết hợp chúng an toàn.
@@ -65,15 +56,10 @@ Hướng an toàn là **zero-trust**: mỗi service tự verify token (chữ ký
 
 ## 3. Hai mô hình tin tưởng: edge-only vs zero-trust
 
-```diagram
-EDGE-ONLY (xác thực biên)              ZERO-TRUST (phòng thủ chiều sâu)
-────────────────────────              ───────────────────────────────
-Gateway verify token 1 lần            Gateway verify + MỖI service verify lại
-Nội bộ tin nhau (mạng kín)            Không service nào tin mặc định
-Nhanh, đơn giản                       An toàn hơn, chi phí verify mỗi chặng
-RỦI RO: 1 service bị xâm nhập →        Lateral movement bị chặn từng tầng
-        attacker tự do đi ngang
-```
+| Mô hình | Gateway | Từng service |
+| --- | --- | --- |
+| Xác thực ở biên | Xác minh token bên ngoài | Kiểm nguồn của context và phân quyền theo tài nguyên |
+| Phòng thủ nhiều lớp | Kiểm coarse policy ở gateway | Xác minh caller/token phù hợp và kiểm quyền ở từng hop |
 
 | Tiêu chí | Edge-only | Zero-trust |
 |----------|-----------|------------|
@@ -83,13 +69,7 @@ RỦI RO: 1 service bị xâm nhập →        Lateral movement bị chặn t�
 | Độ phức tạp | Thấp | Cao hơn (phân phối khóa, cache) |
 | Phù hợp | Hệ nhỏ, mạng thật sự kín | Hệ lớn, dữ liệu nhạy cảm, đa nhóm |
 
-```diagram
-CHI PHÍ VERIFY ZERO-TRUST có thật sự lớn?
-  - verify RS256 với public key đã cache: ~vài chục–trăm microsecond/lần (CPU thuần)
-  - KHÔNG gọi mạng nếu JWKS đã cache → không thêm độ trễ mạng
-  → so với lợi ích (chặn lateral movement), chi phí thường chấp nhận được
-  → "verify chậm" thường là do gọi JWKS mỗi request (sai) chứ không phải do thuật toán
-```
+Khi khóa đã cache, verify chữ ký cục bộ không cần chuyến đi mạng tới JWKS. Chi phí CPU vẫn tăng theo số hop, nên đo với thuật toán, cấu hình cache và tải của chính hệ thống.
 
 > [!TIP]
 > Mặc định nên nghiêng về **zero-trust**: mỗi service tự verify JWT (chữ ký + `iss` + `aud` của chính nó) thay vì tin mù vào việc "gateway đã verify". Chi phí verify rất nhỏ khi cache JWKS, đổi lại một service bị xâm nhập không cho attacker tự do gọi các service khác. "Mạng nội bộ an toàn" là giả định nguy hiểm (xem [mục 9](#9-bẫy-tin-tưởng-mạng-nội-bộ)).
@@ -100,16 +80,21 @@ CHI PHÍ VERIFY ZERO-TRUST có thật sự lớn?
 
 Khi gateway đã verify user JWT, làm sao các service phía sau biết "user U123"? Có hai cách phổ biến:
 
-```diagram
-CÁCH A: chuyển tiếp NGUYÊN user JWT
-  Gateway ──(Authorization: Bearer <user-jwt>)──▶ order-svc ──(cùng JWT)──▶ payment-svc
-  ✔ mỗi service tự verify lại (zero-trust); đơn giản
-  ✘ token sống lâu lan rộng; aud phải bao gồm mọi service; khó least-privilege
-
-CÁCH B: gateway/service phát token NỘI BỘ (token exchange)
-  Gateway verify user-jwt → phát internal-jwt (aud=order-svc, ttl ngắn, scope hẹp) ──▶ order-svc
-  ✔ token nội bộ aud hẹp, ttl ngắn, least-privilege; audit chuỗi act
-  ✘ phức tạp hơn; cần auth server hỗ trợ token-exchange
+```d2 title="Hai cách mang danh tính người dùng qua service"
+direction: down
+forward: Forward token {
+  gw: Gateway
+  api: Order Service
+  gw -> api: Token gốc, chỉ khi có audience phù hợp
+}
+exchange: Token exchange {
+  gw: Gateway
+  issuer: Auth Server
+  api: Order Service
+  gw -> issuer: Yêu cầu token cho Order
+  issuer -> gw: Token hẹp hơn nếu policy cho phép
+  gw -> api: Token mới chỉ dành cho Order
+}
 ```
 
 ```javascript
@@ -131,11 +116,7 @@ async function verifyForwardedUser(forwardedToken) {
 Nếu chuyển tiếp nguyên user JWT, mỗi service vẫn <b>phải tự verify</b> (chữ ký + <code>aud</code> của nó). Đừng đọc <code>sub</code> từ token chưa verify chỉ vì "token đến từ service nội bộ". Lý tưởng nhất: token có <code>aud</code> liệt kê các service được phép dùng, hoặc dùng token exchange để mỗi chặng có token <code>aud</code> hẹp (mục 7).
 </Callout>
 
-```diagram
-KHI NÀO CHỌN A, KHI NÀO CHỌN B?
-  A (forward JWT)     → hệ vừa, ít chặng, các service tin cậy tương đương, ưu tiên đơn giản
-  B (token-exchange)  → hệ lớn/nhạy cảm, cần least-privilege từng chặng, cần audit "ai thay mặt ai"
-```
+Forward chỉ khi audience và ranh giới tin cậy đã phù hợp. Nếu downstream cần phạm vi hẹp hơn hoặc cần biết service nào đang thay mặt user, dùng token exchange theo policy của issuer.
 
 ---
 
@@ -199,15 +180,10 @@ Khi <code>client_credentials</code> token bị rò, attacker có quyền của <
 
 JWT chứng minh danh tính ở tầng *ứng dụng*; **mTLS (mutual TLS)** chứng minh danh tính ở tầng *vận chuyển* — mỗi service có cert riêng, hai bên xác thực lẫn nhau khi bắt tay TLS.
 
-```diagram
-JWT (tầng app)              mTLS (tầng transport)
-─────────────              ──────────────────────
-"user U123 / svc X"        "kết nối này thật sự từ svc X"
-mang context, scope        chống mạo danh ở tầng mạng
-attacker chặn được token   attacker không có private key của svc → không kết nối được
-   vẫn dùng lại được
-KẾT HỢP: mTLS xác thực service + JWT mang danh tính user/scope  →  phòng thủ 2 lớp
-```
+| Lớp | Chứng minh điều gì? | Không thay thế |
+| --- | --- | --- |
+| JWT tầng ứng dụng | Claims, audience, scope gắn với token đã verify | Xác thực kết nối và kiểm quyền tài nguyên |
+| mTLS ở tầng truyền tải | Hai đầu kết nối xác minh chứng chỉ theo policy | Kiểm quyền mà user đã ủy cho thao tác |
 
 | | JWT | mTLS |
 |---|-----|------|
@@ -217,13 +193,7 @@ KẾT HỢP: mTLS xác thực service + JWT mang danh tính user/scope  →  ph�
 | Thu hồi | exp/blacklist | Thu hồi cert / xoay CA |
 | Ai cấp/quản | IdP / auth server | PKI nội bộ / service mesh CA |
 
-```diagram
-TRONG SERVICE MESH (Istio/Linkerd):
-  sidecar proxy tự thiết lập mTLS giữa mọi pod → mã hóa + xác thực service
-  → app code KHÔNG phải quản cert, chỉ gọi http://service-b nội bộ
-  → JWT vẫn đi trong header để mang danh tính USER + scope
-  ⇒ mTLS lo "service nào", JWT lo "user nào + được làm gì"
-```
+Service mesh như Istio hoặc Linkerd có thể đảm nhiệm mTLS ở lớp proxy. Vẫn cấu hình trust domain, workload identity, policy cho kết nối và kiểm `aud`/scope ở tầng ứng dụng.
 
 > [!TIP]
 > Trong service mesh (Istio, Linkerd), mTLS thường được sidecar tự lo: mọi kết nối service-to-service được mã hóa + xác thực bằng cert mà không cần sửa code. JWT vẫn mang danh tính *người dùng* và *scope* bên trong. Hai cơ chế bổ sung cho nhau, không thay thế nhau — mTLS một mình không biết "user nào", JWT một mình không chống được mạo danh kết nối nếu token bị rò.
@@ -265,15 +235,13 @@ async function exchangeForPayment(userToken) {
 }
 ```
 
-```diagram
-act (actor) claim — chuỗi ủy quyền:
-  {
-    "sub": "U123",                 ← user gốc
-    "aud": "payment-svc",
-    "act": { "sub": "order-svc" }  ← service đang thay mặt user
-  }
-→ audit log dựng lại: "U123 → order-svc → payment-svc"
-→ payment-svc biết cả "thay mặt ai" lẫn "service nào đang gọi"
+```json
+{
+  "sub": "U123",
+  "aud": "payment-svc",
+  "act": {"sub": "order-svc"},
+  "scope": "payment:charge"
+}
 ```
 
 > [!NOTE]
@@ -315,16 +283,9 @@ const rows = await db.query('SELECT * FROM orders WHERE tenant_id = $1', [tenant
 
 ## 9. Bẫy "tin tưởng mạng nội bộ"
 
-```diagram
-GIẢ ĐỊNH SAI: "trong VPC/cluster nên không cần verify nữa"
-   │
-   ├── 1 service bị RCE/SSRF  →  attacker gọi tự do mọi service nội bộ
-   ├── pod bị chiếm           →  lateral movement không bị chặn
-   └── header X-User-Id tùy ý →  giả mạo bất kỳ user nào
-
-ĐÚNG: mỗi service verify JWT (chữ ký + iss + aud) BẤT KỂ nguồn gọi từ đâu
-       + network policy hạn chế đường gọi + mTLS xác thực service
-```
+- Không dùng “ở trong VPC” thay cho bằng chứng danh tính.
+- Xác thực caller, kiểm audience và quyền ở service nhận.
+- Kết hợp phân đoạn mạng với kiểm soát ứng dụng để giới hạn tác động khi một service gặp sự cố.
 
 | Lớp phòng thủ | Chống | Ghi chú |
 |---------------|-------|---------|
@@ -374,13 +335,7 @@ gateway -> client: "201 Created" {style.stroke-dash: 4}
 | order → payment | token-exchange | payment-svc | Thu hẹp scope; ghi `act=order-svc` cho audit |
 | payment → ledger | client_credentials | ledger-svc | Ghi sổ là việc *hệ thống*, không thay mặt user về quyền |
 
-```diagram
-NẾU payment-svc BỊ XÂM NHẬP, attacker cầm được gì?
-  - token aud=payment-svc (nhận từ order): chỉ dùng được VỚI payment-svc, scope payment:charge
-  - service-token aud=ledger-svc, scope ledger:write: chỉ ghi sổ được
-  → KHÔNG có token nào cho phép gọi admin-svc hay đọc dữ liệu user khác
-  → thiệt hại bị giới hạn trong phạm vi payment ↔ ledger (least-privilege phát huy)
-```
+Khi Payment gặp sự cố, kiểm credential mà workload đó được cấp, audience/scope và thời hạn của chúng. Không tái dùng token hướng tới Payment để gọi Ledger: Ledger phải yêu cầu credential riêng và kiểm quyền `ledger:write` của thao tác.
 
 > [!NOTE]
 > Mỗi chặng có token `aud` nhắm đúng service đích và scope tối thiểu. Chuỗi `act` cho phép dựng lại "ai làm gì thay mặt ai" trong audit log. Nếu payment-svc bị xâm nhập, token nó cầm chỉ dùng được với ledger-svc ở scope `ledger:write` — không phải toàn hệ thống. Đó là phòng thủ chiều sâu trong thực tế.
@@ -453,29 +408,31 @@ Không nhất thiết — service nội bộ thường gọi trực tiếp nhau 
 
 ## 14. Checklist microservices auth
 
-```diagram
-MÔ HÌNH TIN TƯỞNG:
-□ Zero-trust: MỖI service verify JWT (chữ ký + iss + aud của nó)
-□ KHÔNG tin mù mạng nội bộ / header danh tính chưa ký
-□ aud của token nhắm đúng service đích (riêng từng service)
-□ Network policy hạn chế đường gọi ngang
+**MÔ HÌNH TIN TƯỞNG**
 
-DANH TÍNH:
-□ Phân biệt danh tính user (user-jwt) vs service (client_credentials/mTLS)
-□ tenant_id/scope lấy từ claim đã verify, KHÔNG từ header tùy ý
-□ Cân nhắc token-exchange cho least-privilege giữa các chặng (claim act)
+- [ ] Zero-trust: MỖI service verify JWT (chữ ký + iss + aud của nó)
+- [ ] KHÔNG tin mù mạng nội bộ / header danh tính chưa ký
+- [ ] aud của token nhắm đúng service đích (riêng từng service)
+- [ ] Network policy hạn chế đường gọi ngang
 
-SERVICE-TO-SERVICE:
-□ Client credentials cho gọi không thay mặt user; scope tối thiểu/đích
-□ Cache service token tới gần hết hạn; làm tươi trước khi hết
-□ mTLS (service mesh) xác thực kết nối ở tầng transport
-□ client_secret trong secret manager, xoay định kỳ
+**DANH TÍNH**
 
-QUAN SÁT:
-□ Chuyển tiếp trace_id/traceparent xuyên service (chỉ để quan sát)
-□ Audit chuỗi act cho hành động nhạy cảm
-□ Cache JWKS ở mỗi service (verify nhanh, refetch theo kid + cooldown)
-```
+- [ ] Phân biệt danh tính user (user-jwt) vs service (client_credentials/mTLS)
+- [ ] tenant_id/scope lấy từ claim đã verify, KHÔNG từ header tùy ý
+- [ ] Cân nhắc token-exchange cho least-privilege giữa các chặng (claim act)
+
+**SERVICE-TO-SERVICE**
+
+- [ ] Client credentials cho gọi không thay mặt user; scope tối thiểu/đích
+- [ ] Cache service token tới gần hết hạn; làm tươi trước khi hết
+- [ ] mTLS (service mesh) xác thực kết nối ở tầng transport
+- [ ] client_secret trong secret manager, xoay định kỳ
+
+**QUAN SÁT**
+
+- [ ] Chuyển tiếp trace_id/traceparent xuyên service (chỉ để quan sát)
+- [ ] Audit chuỗi act cho hành động nhạy cảm
+- [ ] Cache JWKS ở mỗi service (verify nhanh, refetch theo kid + cooldown)
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Mỗi service tự verify (zero-trust), aud nhắm đúng đích, quyền hạn từ claim đã ký — không bao giờ từ header nội bộ.</b> Tách danh tính user (JWT) và danh tính service (client_credentials/mTLS); dùng token-exchange để giữ least-privilege qua từng chặng và giới hạn thiệt hại khi một service bị xâm nhập.

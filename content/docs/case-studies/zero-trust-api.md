@@ -30,25 +30,7 @@ Trong cụm microservices, service A có nên tin service B chỉ vì cả hai c
 
 Kiểu trả lời sai mang tên **castle-and-moat** (thành trì + hào nước): tiền tuyến cố thủ như thành trì, nhưng bên trong là "vùng tin tưởng" — service A gọi service B thì B tin ngay, không hỏi. Mô hình này hợp thời ở kỷ nguyên mạng nội bộ khép kín, nhưng trong cụm microservices nó trở thành cửa chính bằng thép, cửa sổ mở toang.
 
-```diagram
-   Mô hình castle-and-moat (cũ — nguy hiểm):
-   ┌──────────────────────────────────────────────┐
-   │  Internet (đầy kẻ xấu)                       │
-   └──────────────┬───────────────────────────────┘
-                  ▼
-          ┌──────────────┐          ← THÀNH LỚP duy nhất (gateway)
-          │  API Gateway │             verify JWT kỹ
-          └──────┬───────┘
-                 │ (qua cửa ải → vào vùng TIN CẬY)
-   ╔═════════════╪══════════════════════════════╗
-   ║   VÙNG TIN CẬY (mạng nội bộ)               ║
-   ║   ┌─────────┴───────┐                      ║
-   ║   │ Order → Payment │  ← Payment tin Order ║
-   ║   │       ↘ Notify  │    (cùng mạng)       ║
-   ║   └─────────────────┘                      ║
-   ║   ⚠ Chiếm được 1 service = chiếm cả cụm    ║
-   ╚════════════════════════════════════════════╝
-```
+Mô hình castle-and-moat tập trung chặn ở biên rồi ngầm tin traffic bên trong. Khi một workload gặp sự cố, phân đoạn mạng giúp giới hạn tiếp cận nhưng không chứng minh service gọi đúng danh tính hoặc có quyền.
 
 Hậu quả thực tế rất cụ thể: khi kẻ tấn công chiếm được **một service yếu nhất** (thường là service ít để ý — notification, logging), họ có quyền của cả cụm. Từ "notification" làm bước đệm (pivot), gọi thẳng payment. Phòng tuyến "chỉ gateway verify" thì đã bị vòng qua rồi. (Chi tiết kịch bản pivot này nằm ở section Threat model — phần sau.)
 
@@ -70,22 +52,10 @@ Hậu quả thực tế rất cụ thể: khi kẻ tấn công chiếm được 
 
 Nguyên tắc gốc (NIST SP 800-207): *"Never trust, always verify"* — Đừng bao giờ tin, luôn kiểm tra.
 
-```diagram
-   Castle-and-moat:                   Zero Trust:
-   ┌──────────────────┐               ┌──────────────────┐
-   │ Vùng an toàn     │               │ Không vùng an    │
-   │ ┌──┐ ┌──┐ ┌──┐   │               │ ┌──┐ ┌──┐ ┌──┐   │
-   │ │A │→│B │→│C │   │               │ │A │→│B │→│C │   │
-   │ │  │ │  │ │  │   │               │ │  │ │  │ │  │   │
-   │ │  │ │  │ │  │   │               │ │  │ │  │ │  │   │
-   │ └──┘ └──┘ └──┘   │               │ └──┘ └──┘ └──┘   │
-   │ A tin B tin C    │               │ A→B: B verify A  │
-   │ (vì cùng mạng)   │               │ B→C: C verify B  │
-   └──────────────────┘               └──────────────────┘
-   ⚠ 1 đứa vào = hết  ✓ 1 đứa bị     ✓ Không ai tin ai
-                          chiếm → vẫn   → chiếm 1 đứa không
-                          bị chặn       lan ra cả cụm
-```
+| Khía cạnh | Tin theo vị trí mạng | Zero trust |
+| --- | --- | --- |
+| Xác thực | Chủ yếu tại biên | Xác minh caller và context tại điểm dùng |
+| Quyền | Dễ coi máy cùng mạng là đã được phép | Áp policy tối thiểu theo thao tác và tài nguyên |
 
 > [!NOTE]
 > Zero Trust không có nghĩa là "mọi service đều verify chữ ký JWT nặng nề". Nó là **mindset**: không tin dựa trên vị trí mạng. Có nhiều cách thực thi — JWT verify, mTLS, service mesh, policy engine — quan trọng là **không service nào chấp nhận request mà không kiểm tra danh tính**, dù request đến từ "nội bộ".
@@ -98,31 +68,19 @@ Trước khi đi sâu zero trust, hãy nhìn các pattern "lười" phổ biến
 
 ### 3.1. Pattern lười 1: Gateway verify rồi service tin luôn
 
-```diagram
-   Client → Gateway: verify JWT ✓
-   Gateway → Service A: forward token (hoặc header user-id)
-   Service A: đọc header "X-User-Id" → tin luôn, không verify lại
-   ⚠ Nếu service A bị gọi trực tiếp (bỏ gateway) → tin mù
-```
+Service không được lấy danh tính từ header đến trực tiếp từ client. Nếu dùng identity context do gateway tạo, cần bảo đảm nguồn xác thực, tính toàn vẹn và chính sách chấp nhận rõ ràng.
 
 Service A tin header `X-User-Id` do gateway tiêm. Nhưng header đó **có thể bị làm giả** — bất kỳ ai gọi trực tiếp service A (tr mạng nội bộ) đều tiêm header gì cũng được.
 
 ### 3.2. Pattern lười 2: Service A gọi Service B, B tin "vì A đã verify"
 
-```diagram
-   Service A (đã verify JWT client): gọi Service B
-   Service B: "A đã verify rồi, mình tin"
-   ⚠ Nếu A bị chiếm (RCE) → kẻ tấn công gọi B với request giả → B tin
-```
+Service B phải xác minh danh tính và quyền cho yêu cầu nó nhận được. Việc A đã kiểm token ở chặng trước không cấp quyền mặc định cho B.
 
 Đây là lỗi trong bối cảnh §1: Notification bị RCE, gọi Payment, Payment tin "vì nội bộ".
 
 ### 3.3. Pattern lười 3: Network policy thay cho auth
 
-```diagram
-   Service B: chỉ accept request từ IP của Service A
-   ⚠ Kẻ tấn công chiếm Service A → dùng IP của A → qua mặt network policy
-```
+Dùng network policy để giới hạn đường kết nối, nhưng kiểm workload identity và quyền ứng dụng độc lập với IP nguồn.
 
 Network policy (firewall, security group) **không thay thế được auth**. Nó chỉ kiểm tra *request đến từ đâu*, không kiểm tra *request có hợp pháp không*. Khi service bị chiếm, IP bị chiếm theo.
 
@@ -138,23 +96,7 @@ Nguyên tắc đầu tiên và quan trọng nhất: **mỗi service nhận reque
 
 ### 4.1. Mỗi hop là một cửa ải độc lập
 
-```diagram
-   Client → Gateway → Order → Payment → Ledger
-            verify    verify   verify    verify
-            JWT       JWT      JWT       JWT
-
-   Mỗi service verify độc lập:
-   ┌────────────────────────────────────────┐
-   │ Service X                              │
-   │ nhận req                               │
-   │  ──verify JWT? ✓                       │
-   │  ──chữ ký đúng? ✓                      │
-   │  ──chưa hết hạn? ✓                     │
-   │  ──claims đúng (iss/aud/scope)? ✓      │
-   │  ──token chưa bị revoke? ✓             │
-   │ → mới xử lý request                    │
-   └────────────────────────────────────────┘
-```
+Ở mỗi hop, phía nhận kiểm caller và credential dành cho chính nó, rồi áp quyền phù hợp. Xem [luồng end-to-end](#10-luồng-request-end-to-end) để thấy các kiểm tra này ở Gateway, Order và Payment.
 
 Tức là Payment Service **phải tự verify token** mà Order gửi tới — không tin "Order đã verify". Nếu Order bị chiếm và gửi token giả, Payment phải phát hiện và reject ngay.
 
@@ -166,13 +108,7 @@ Tức là Payment Service **phải tự verify token** mà Order gửi tới —
 - **RSA (RS256)**: ~0.5ms mỗi verify — vẫn rất nhanh với public key
 - **JWKS cache**: public key cache 1-24h, không fetch lại mỗi request
 
-```diagram
-   Lo ngại:                       Thực tế:
-   "Verify mỗi hop = chậm"        HMAC: ~0.05ms/request
-                                   RSA:  ~0.5ms/request
-                                   → << latency mạng (1-5ms)
-                                   → không đáng kể
-```
+CPU verify phụ thuộc thuật toán và môi trường; đo p95/p99 và throughput theo tải thật. Khi public key đã cache, xác minh chữ ký không cần gọi JWKS ở mọi request.
 
 > [!IMPORTANT]
 > Verify JWT ở mỗi hop là **rẻ** (dưới 1ms) và là **cách duy nhất** chặn được pivot attack (kẻ tấn công chiếm 1 service rồi tấn công service khác). Chi phí CPU bỏ qua được hoàn toàn so với rủi ro. Đây là lý do Zero Trust khả thi ở quy mô lớn.
@@ -185,32 +121,13 @@ Trong cụm zero trust, gateway vẫn verify JWT client — nhưng **không bao 
 
 ### 5.1. Vì sao không forward token gốc
 
-```diagram
-   SAI (forward token gốc):
-   Client → Gateway (verify ✓) → Order: "Authorization: Bearer eyJ...token gốc"
-   ⚠ Token gốc lọt vào mạng nội bộ → bị sniff/replay nếu 1 service bị chiếm
-
-   ĐÚNG (strip + inject):
-   Client → Gateway (verify ✓)
-   Gateway: BỎ token gốc
-   Gateway → Order: tiêm header nội bộ "X-User-Id: 123" + "X-Tenant: A"
-   Order: verify lại gateway? → đọc header nội bộ
-```
+Chỉ forward token nếu service đích thuộc audience và cùng ranh giới được thiết kế. Nếu cần context mới hoặc scope hẹp hơn, dùng exchange thay vì mở accept policy của service.
 
 ### 5.2. Nhưng làm sao service biết header từ gateway, không phải từ kẻ tấn công?
 
 Đây là điểm sống còn: header nội bộ `X-User-Id` **có thể bị làm giả** nếu service nghe mọi nguồn. Giải pháp: gateway ký header nội bộ, hoặc dùng mTLS với gateway (chỉ gateway mới gọi được service).
 
-```diagram
-   ⚠ Kẻ tấn công gọi trực tiếp Service Order:
-      POST http://order.internal/api/orders
-      X-User-Id: admin   ← header giả
-      → Order phải PHÁT HIỆN đây không phải gateway
-
-   Giải pháp 1: mTLS — chỉ gateway có cert gọi được Order
-   Giải pháp 2: Gateway ký header, Order verify chữ ký gateway
-   Giải pháp 3: Service mesh (Istio/Linkerd) enforce identity
-```
+Context nội bộ phải ràng buộc nguồn phát hành và kênh đã xác thực. Strip header do client cấp ở biên và từ chối context thiếu chứng thực tại service.
 
 <Callout type="warn" title="Header nội bộ không tự an toàn">
 Tiêm `X-User-Id` vào header nội bộ là pattern phổ biến — nhưng **chỉ an toàn nếu service chắc chắn request đến từ gateway**. Nếu service nghe mọi nguồn (kể cả network nội bộ), kẻ tấn công tiêm header giả. Bắt buộc kết hợp với mTLS hoặc service mesh để **chỉ gateway mới gọi được service**. Chi tiết: [api-gateway-auth](/implementation/api-gateway-auth/).
@@ -229,25 +146,18 @@ Trong zero trust, **mỗi service verify chữ ký JWT độc lập** — không
 | **Edge-only** (cũ) | Chỉ gateway | Service bị gọi trực tiếp → tin mù |
 | **Defense-in-depth** (zero trust) | Gateway + mọi service | Service tự verify → chặn gọi trực tiếp |
 
-```diagram
-   Edge-only:                       Zero Trust (defense-in-depth):
-   Gateway verify ✓                 Gateway verify ✓
-   Service: tin header              Service: verify lại JWT ✓ + đọc header
-                                            ↑
-                                   Hai lớp độc lập — 1 lớp fail vẫn còn lớp kia
-```
+| Mô hình | Kiểm tại gateway | Kiểm tại service |
+| --- | --- | --- |
+| Edge-only | Token và coarse policy | Không thể chỉ tin vị trí mạng; vẫn phải kiểm quyền tài nguyên |
+| Zero trust | Token và coarse policy | Caller, credential đúng audience và fine-grained policy |
 
 ### 6.2. Service cần gì để verify
 
 Mỗi service cần:
 
-```diagram
-   1. Public key (RSA/ECDSA) hoặc secret (HMAC)
-      → lấy từ JWKS cache hoặc env config
-   2. Whitelist thuật toán (vd chỉ RS256)
-   3. Expected issuer (iss) và audience (aud)
-   4. (Tuỳ chọn) Revocation list (nếu cần check logout)
-```
+- Cấu hình khóa theo issuer và giới hạn thuật toán.
+- Kiểm claims thời gian, issuer, audience và profile.
+- Kiểm quyền sau xác thực; với policy thu hồi có state, kiểm trạng thái ở điểm thực thi.
 
 Đây là **không nhiều** — mỗi service giữ một bộ config auth nhỏ, gọi thư viện JWT verify, và **chỉ trust kết quả verify của chính nó**.
 
@@ -262,21 +172,10 @@ Zero Trust thường kết hợp **hai lớp danh tính** độc lập: JWT (đ�
 
 ### 7.1. JWT định danh ai, mTLS định danh service nào
 
-```diagram
-   Request từ Order → Payment:
-   ┌────────────────────────────────────────────────────┐
-   │ Lớp 1: mTLS                                        │
-   │  Payment kiểm chứng: Order đúng cert không?        │
-   │  → chứng minh "request đến từ service Order thật"  │
-   │                                                    │
-   │ Lớp 2: JWT                                         │
-   │  Payment verify: token user hợp lệ không?          │
-   │  → chứng minh "user X đã đăng nhập"                │
-   └────────────────────────────────────────────────────┘
-   Hai lớp độc lập:
-   ✓ mTLS chặn kẻ tấn công giả vờ là service Order
-   ✓ JWT chặn kẻ tấn công dùng token user lạ
-```
+| Câu hỏi | Cơ chế minh họa |
+| --- | --- |
+| Ai đang mở kết nối tới Payment? | Workload identity trong mTLS |
+| User nào đang được đại diện và được phép làm gì? | Token đã verify và policy của Payment |
 
 ### 7.2. Vì sao kết hợp cả hai
 
@@ -285,20 +184,7 @@ Zero Trust thường kết hợp **hai lớp danh tính** độc lập: JWT (đ�
 | **mTLS** | Service gọi là service thật (có cert) | Kẻ tấn công pivot rồi giả vờ là service nội bộ |
 | **JWT** | User đã đăng nhập (có token) | Request mù danh, không có user |
 
-```diagram
-   Chỉ JWT (không mTLS):
-   Order → Payment: token user OK
-   ⚠ Nhưng làm sao Payment biết "Order" thật là Order, không phải kẻ tấn công
-     giả service Order? → có thể tin nhầm
-
-   Chỉ mTLS (không JWT):
-   Order → Payment: cert Order OK
-   ⚠ Nhưng không biết user nào → không phân quyền
-
-   Cả hai: ✅
-   Order → Payment: cert Order OK + token user OK
-   → Payment biết: service thật gọi + user đã đăng nhập → xử lý
-```
+mTLS xác thực kết nối và cung cấp workload identity. JWT truyền context ứng dụng theo audience/scope. Dùng cả hai nếu cần cả hai bằng chứng; không thay bằng việc cho phép mọi workload cùng mạng.
 
 <Callout title="mTLS cho service-to-service">
 mTLS (mutual TLS) yêu cầu **cả hai bên** trình cert và verify nhau. Trong cụm microservices, mỗi service có cert riêng (SPIFFE/SPIRE hoặc service mesh cấp phát). Khi Order gọi Payment, Payment kiểm chứng cert của Order — nếu kẻ tấn công không có cert Order (dù đã pivot vào mạng), không thể giả vờ gọi. mTLS là lớp phòng thủ độc lập với JWT. Chi tiết: [microservices-auth](/implementation/microservices-auth/).
@@ -314,17 +200,10 @@ Zero Trust không chỉ verify danh tính — còn **enforce policy** (chính s�
 
 PEP là điểm trong code **quyết định allow/deny** một hành động cụ thể. Zero Trust đặt PEP ở **mọi service**, không chỉ gateway.
 
-```diagram
-   Edge-only (PEP chỉ ở gateway):
-   Gateway: check policy (user có quyền?) → allow
-   Service: tin gateway, không check lại
-   ⚠ Gateway sai config → service làm bừa
-
-   Zero Trust (PEP ở mỗi service):
-   Gateway: check policy (lọc thô) → allow
-   Service: check policy CHÍNH XÁC (cho resource cụ thể) → allow/deny
-   ✅ Policy decision độc lập, sát tài nguyên
-```
+| PEP | Phạm vi thực thi |
+| --- | --- |
+| Gateway (edge) | Kiểm token đến, route, scope thô và rate limit |
+| Service (nội bộ) | Kiểm caller, dữ liệu và quyền đối với hành động cụ thể |
 
 ### 8.2. Hai loại policy
 
@@ -333,16 +212,11 @@ PEP là điểm trong code **quyết định allow/deny** một hành động c�
 | **Coarse-grained** (thô) | "User có quyền đọc invoice không?" | Gateway |
 | **Fine-grained** (chi tiết) | "User có quyền đọc **invoice này** không? (cùng tenant?)" | Service (gần DB) |
 
-```diagram
-   Request: GET /api/invoices/inv_5f8a2c
-
-   Gateway (coarse-grained PEP):
-     user có scope "invoices:read"? → ✓ allow qua gateway
-
-   Service (fine-grained PEP):
-     user (tid=A) truy cập invoice inv_5f8a2c (tid=B)? → ✗ deny
-     ★ Đây là chỗ chặn cross-tenant leak — gateway không biết resource thuộc tid nào
-```
+| Chặng | Câu hỏi trước khi cho đọc invoice |
+| --- | --- |
+| Gateway | Token đáng tin và có scope `invoices:read`? |
+| Invoice Service | User hoặc service có quyền trên invoice này và tenant của nó? |
+| Database | Truy vấn có bị giới hạn theo tenant không? |
 
 > [!IMPORTANT]
 > Gateway chỉ check policy **thô** (scope có quyền không), vì gateway không biết resource thuộc tenant nào, thuộc ai sở hữu. **Policy chi tiết** (user có được chạm resource cụ thể này không) phải check ở service — nơi gần dữ liệu. Bỏ qua fine-grained PEP = leak cross-tenant (xem [multi-tenant-saas](/case-studies/multi-tenant-saas/)).
@@ -353,46 +227,26 @@ PEP là điểm trong code **quyết định allow/deny** một hành động c�
 
 Sơ đồ kiến trúc một cụm API zero trust hoàn chỉnh:
 
-```diagram
-╭──────────────────────────────────────────────────────────────────────────╮
-│                       ZERO TRUST API CLUSTER                             │
-│                                                                          │
-│   Internet                                                               │
-│      │                                                                   │
-│      ▼                                                                   │
-│   ┌────────────────────────────────────────────┐                         │
-│   │  API Gateway (Edge PEP)                    │                         │
-│   │  • Verify JWT client ✓                     │                         │
-│   │  • Strip Authorization header              │                         │
-│   │  • Inject X-User-Id, X-Tenant (đã ký)      │                         │
-│   │  • Coarse policy: scope check              │                         │
-│   │  • Rate limit per subject                  │                         │
-│   └─────────────┬──────────────────────────────┘                         │
-│                 │ (mTLS tới mọi service nội bộ)                          │
-│   ╔═════════════╪═══════════════════════════════════════════╗            │
-│   ║   MẠNG NỘI BỘ (KHÔNG vùng tin cậy)                      ║            │
-│   ║              │                                          ║            │
-│   ║   ┌──────────▼─────────┐  ┌──────────────────┐          ║            │
-│   ║   │ Order Service      │  │ Payment Service  │          ║            │
-│   ║   │ • mTLS verify gw   │  │ • mTLS verify    │          ║            │
-│   ║   │ • Re-verify JWT    │  │   (gw hoặc Order)│          ║            │
-│   ║   │ • Fine-grained PEP │  │ • Re-verify JWT  │          ║            │
-│   ║   │ • Policy per tid   │  │ • Payout policy  │          ║            │
-│   ║   └──────────┬─────────┘  └─────────┬────────┘          ║            │
-│   ║              │ verify JWT           │ verify JWT        ║            │
-│   ║              ▼                      ▼                   ║            │
-│   ║   ┌──────────────────────────────────────────┐          ║            │
-│   ║   │ DB Layer (RLS)                           │          ║            │
-│   ║   │ • Mọi query filter tenant_id             │          ║            │
-│   ║   └──────────────────────────────────────────┘          ║            │
-│   ╚═════════════════════════════════════════════════════════╝            │
-│                                                                          │
-│   HỖ TRỢ:                                                                │
-│   ┌─────────────────────┐  ┌──────────────────────┐  ┌──────────────┐    │
-│   │ JWKS endpoint       │  │ Service Mesh (Istio) │  │ Policy Engine│    │
-│   │ (cache public key)  │  │ (mTLS tự động)       │  │ (OPA/Authz)  │    │
-│   └─────────────────────┘  └──────────────────────┘  └──────────────┘    │
-╰──────────────────────────────────────────────────────────────────────────╯
+```d2 title="Kiến trúc zero trust: ranh giới mạng không thay kiểm quyền"
+direction: down
+client: Client ngoài cụm
+edge: API Gateway — xác minh token và policy ở biên
+services: Workloads nội bộ {
+  orders: Order — kiểm quyền theo tài nguyên
+  payment: Payment — kiểm payout policy
+  orders -> payment: mTLS và token dành cho Payment
+}
+keys: JWKS tin cậy — public keys
+policy: Policy engine, nếu dùng
+store: Data layer giới hạn tenant {shape: cylinder}
+client -> edge: Bearer access token
+edge -> services.orders: mTLS và context có xác thực
+edge -> keys: Cache khóa
+services.orders -> keys: Cache khóa phù hợp
+services.payment -> keys: Cache khóa phù hợp
+services.orders -> policy: Fine-grained decision
+services.orders -> store: Query theo tenant
+services.payment -> store: Query theo tenant
 ```
 
 ### 9.1. Năm thành phần cốt lõi
@@ -446,30 +300,7 @@ gateway -> client: "200 OK" {style.stroke-dash: 4}
 
 ### 11.1. Kịch bản 2 chi tiết — pivot attack bị chặn
 
-```diagram
-   Kẻ tấn công RCE Notification Service:
-   ┌─────────────────────────────────────────┐
-   │ Bước 1: chiếm Notification              │
-   │  → có code execution trong Notification │
-   └─────────────────┬───────────────────────┘
-                     ▼
-   Bước 2: gọi Payment Service (pivot)
-   ┌─────────────────────────────────────────┐
-   │ POST http://payment.internal/api/payout │
-   │ Body: {amount: 999999}                  │
-   └─────────────────┬───────────────────────┘
-                     ▼
-   Bước 3: Payment kiểm tra
-   ┌─────────────────────────────────────────┐
-   │ • mTLS: cert của caller?                │
-   │   → Notification không có cert gọi      │
-   │     Payment (policy mesh chặn)    ✗     │
-   │ • JWT: có token user không?             │
-   │   → Notification gọi mù danh      ✗     │
-   │ → REJECT 403                            │
-   └─────────────────────────────────────────┘
-   ✅ Zero Trust đã chặn — dù Notification bị chiếm
-```
+Mục tiêu phòng thủ: một workload gặp sự cố không thể gọi mọi API nội bộ. Kiểm allowlist workload, audience, scope và policy ngay ở nơi dùng dữ liệu; cảnh báo khi có request sai ranh giới.
 
 <Callout type="warn" title="Zero Trust giới hạn thiệt hại (blast radius)">
 Điểm mạnh nhất của Zero Trust không phải là "không bao giờ bị tấn công" — mà là **giới hạn thiệt hại**. Khi 1 service bị chiếm, zero trust ngăn kẻ tấn công lan sang service khác. Đây là "blast radius" nhỏ — thiệt hại giới hạn ở service bị chiếm, không lan cả cụm. Trong bối cảnh §1, nếu có zero trust, chiếm Notification không giúp rút tiền Payment.
@@ -622,26 +453,10 @@ SAI:  Gateway check scope "invoices:read" → allow
 
 **Zero Trust = không tin mạng, verify mọi hop.**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│              ZERO TRUST JWT — CHEAT SHEET                          │
-│                                                                    │
-│  Nguyên tắc gốc: "Never trust, always verify"                      │
-│                                                                    │
-│  5 nguyên tắc thực thi:                                            │
-│     1. Verify JWT ở MỖI hop (không chỉ gateway)                    │
-│     2. Gateway strip token + inject header nội bộ đã ký            │
-│     3. Service re-verify chữ ký độc lập                            │
-│     4. mTLS cho service-to-service (chống giả service)             │
-│     5. Fine-grained PEP ở mỗi service (sát tài nguyên)             │
-│                                                                    │
-│  Combo hai lớp danh tính:                                          │
-│     • JWT = ai (user)        • mTLS = service nào                  │
-│                                                                    │
-│  Mỗi request đi qua 6 điểm verify độc lập:                         │
-│     Gateway → mTLS → Re-verify JWT → Fine PEP → DB (RLS)           │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- Xác minh danh tính và quyền ở mỗi ranh giới.
+- Giới hạn token theo audience, scope và thời hạn.
+- Kết hợp mTLS, policy ứng dụng và cách ly tenant ở dữ liệu.
+- Theo dõi lỗi theo chặng để điều tra mà không ghi raw token.
 
 **5 nguyên tắc bất di bất dịch:**
 

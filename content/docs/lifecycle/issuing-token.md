@@ -25,12 +25,7 @@ description: "Mổ xẻ quy trình cấp JWT sau đăng nhập/refresh/service a
 
 Mọi bài về JWT thường tập trung vào *verify*. Nhưng verify chỉ kiểm tra lại những gì đã được quyết định lúc **cấp**. Một token sống 24 giờ, mang claim `role: admin` sai, hay thiếu `aud` — verifier không sửa được; nó chỉ trung thành thực thi đúng cái issuer đã ký.
 
-```diagram
-Issuer quyết định 1 lần:  ai? được làm gì? trong bao lâu? cho dịch vụ nào?
-   → ký lại thành sự thật bất biến trong token
-Verifier về sau:          chỉ KIỂM lại chữ ký + các điều kiện issuer đặt
-   → KHÔNG thể "sửa" một token cấp sai; chỉ từ chối hoặc chấp nhận
-```
+Issuer quyết định chủ thể, quyền, API đích và thời hạn lúc cấp. Verifier xác minh quyết định đã ký, nhưng vẫn phải áp chính sách hiện hành của API.
 
 > [!IMPORTANT]
 > Cấp token là **điểm tập trung quyền lực** của cả hệ thống auth: đây là nơi danh tính (sau khi xác thực) được "đóng dấu" thành claim mà hàng chục verifier sẽ tin trong suốt vòng đời token. Sai ở bước cấp = sai ở mọi nơi verify. Doc này mổ xẻ từng quyết định trong khoảnh khắc đó.
@@ -41,19 +36,11 @@ Verifier về sau:          chỉ KIỂM lại chữ ký + các điều kiện i
 
 Token được cấp trong ba tình huống khác nhau — mỗi tình huống "chứng minh danh tính" theo cách riêng trước khi issuer chịu ký:
 
-```diagram
-(A) Sau ĐĂNG NHẬP người dùng
-    bằng chứng: username/password (+MFA) đã verify
-    → cấp access + refresh
-
-(B) Sau REFRESH
-    bằng chứng: refresh token hợp lệ (chưa thu hồi, chưa dùng lại)
-    → cấp access MỚI (và thường refresh mới — rotation)
-
-(C) SERVICE-to-SERVICE (machine auth)
-    bằng chứng: client_credentials (client_id + secret / mTLS / assertion)
-    → cấp access cho chính service (không có "người dùng")
-```
+| Ngữ cảnh | Căn cứ cấp | Kết quả |
+| --- | --- | --- |
+| Đăng nhập người dùng | Đã xác thực user, áp MFA nếu policy yêu cầu | Access token; có thể cấp refresh token |
+| Refresh | Phiên và credential refresh còn hiệu lực | Access token mới, có thể kèm refresh token đã xoay |
+| Client Credentials | Đã xác thực service client | Access token của service, thường không kèm refresh |
 
 | Ngữ cảnh | Bằng chứng đầu vào | sub là ai | Có refresh không |
 |----------|--------------------|-----------|-------------------|
@@ -84,15 +71,9 @@ issuer."Dựng claims và ký theo policy của issuer"
 issuer -> client: "Access token; refresh token nếu có" {style.stroke-dash: 4}
 ```
 
-```diagram
-Bất biến ở mỗi bước:
-   1. Xác thực FAIL → DỪNG, không sang bước nào khác (không "cấp tạm")
-   2. Quyền lấy ở THỜI ĐIỂM cấp (không cache quyền cũ từ phiên trước)
-   3. Claims tối thiểu-đủ-dùng (xem §4)
-   4. Luôn dùng kid ĐANG ACTIVE (xem Key Rotation)
-   5. alg cố định phía issuer (không để client chọn)
-   6. Trả qua kênh an toàn (HTTPS; refresh nên httpOnly cookie)
-```
+- Dừng nếu xác thực không đạt.
+- Xét quyền hiện tại và giới hạn theo audience, scope và TTL.
+- Ký bằng khóa active, ghi audit với ID và không log raw token.
 
 ---
 
@@ -100,28 +81,24 @@ Bất biến ở mỗi bước:
 
 Đây là quyết định cốt lõi. JWT trong access token thường **không mã hóa** (chỉ ký) — xem [Encoding vs Encryption](/fundamentals/encoding-vs-encryption/) — nên payload **ai đọc cũng được**.
 
-```diagram
-NÊN đặt (định danh + ủy quyền, không nhạy cảm):
-   iss  — ai cấp           sub — chủ thể (user id, KHÔNG phải email/PII nếu tránh được)
-   aud  — cho dịch vụ nào  exp/iat — thời gian
-   jti  — id token (revoke/log)   scope/roles — quyền (tối thiểu)
+**NÊN đặt (định danh + ủy quyền, không nhạy cảm)**
 
-KHÔNG đặt:
-   • Mật khẩu, secret, số thẻ, token khác
-   • PII nhạy cảm (CMND, địa chỉ) — payload đọc được công khai
-   • Dữ liệu lớn / hay đổi (token phình + stale) — để verifier tra khi cần
-```
+**iss  — ai cấp           sub — chủ thể (user id, KHÔNG phải email/PII nếu tránh được)**
+
+**aud  — cho dịch vụ nào  exp/iat — thời gian**
+
+**jti  — id token (revoke/log)   scope/roles — quyền (tối thiểu)**
+
+**KHÔNG đặt**
+
+- Mật khẩu, secret, số thẻ, token khác
+- PII nhạy cảm (CMND, địa chỉ) — payload đọc được công khai
+- Dữ liệu lớn / hay đổi (token phình + stale) — để verifier tra khi cần
 
 > [!WARNING]
 > Nguyên tắc **tối thiểu claim (least disclosure)**: chỉ nhét đủ để verifier ra quyết định ủy quyền *mà không phải gọi DB*. Mỗi claim thừa là (1) byte thừa gửi kèm mọi request, (2) dữ liệu có thể đọc bởi bất kỳ ai chặn được token, (3) thông tin dễ **stale** (quyền đổi nhưng token cũ vẫn mang quyền cũ tới khi hết hạn).
 
-```diagram
-Bẫy "stale claim":
-   12:00  cấp token role=admin (exp 13:00)
-   12:10  admin bị thu hồi quyền trong DB
-   12:10–13:00  token CŨ vẫn mang role=admin → vẫn admin 50' nữa!
-   → quyền "nguy hiểm" nên TTL ngắn, hoặc kiểm tra real-time, không chỉ tin claim
-```
+Ví dụ token mang role `admin` được cấp lúc 12:00 và hết hạn lúc 13:00. Nếu quyền bị gỡ lúc 12:10, claims không tự cập nhật. Với thao tác nhạy cảm, kiểm quyền hiện hành hoặc thu hồi credential cũ theo policy.
 
 ---
 
@@ -129,11 +106,7 @@ Bẫy "stale claim":
 
 Lấy ví dụ cụ thể. Issuer dựng hai object JSON rồi base64url chúng (xem [JWT Structure](/fundamentals/jwt-structure/)).
 
-```diagram
-Thời điểm cấp: 2024-06-25 10:40:00 UTC
-   iat = 1719312000     (epoch giây)
-   exp = iat + 900 = 1719312900   (10:55:00 UTC, +15')
-```
+Ví dụ cấp lúc 2024-06-25 10:40 UTC (`iat = 1719312000`) với TTL 15 phút, nên `exp = 1719312900` (10:55 UTC).
 
 **Header** (JSON 43 byte):
 
@@ -141,7 +114,7 @@ Thời điểm cấp: 2024-06-25 10:40:00 UTC
 {"alg":"RS256","typ":"JWT","kid":"2024-q3"}
 ```
 
-```diagram
+```text
 base64url(header) =
    eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6IjIwMjQtcTMifQ
 ```
@@ -154,7 +127,7 @@ base64url(header) =
  "scope":"read:orders write:orders","roles":["user"]}
 ```
 
-```diagram
+```text
 base64url(payload) =
    eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZS5jb20iLCJzdWIiOiJ1c2VyXzhmM2EiLCJhdWQi
    OiJhcGkucGF5bWVudHMiLCJpYXQiOjE3MTkzMTIwMDAsImV4cCI6MTcxOTMxMjkwMCwianRpIjoi
@@ -164,12 +137,10 @@ base64url(payload) =
 
 **Signing input** và chữ ký:
 
-```diagram
-SigningInput = base64url(header) ‖ "." ‖ base64url(payload)
-signature    = base64url( RS256_Sign(privateKey_kid="2024-q3", SigningInput) )
-
-Token = SigningInput ‖ "." ‖ signature
-        └──────── 3 phần nối bằng dấu "." ────────┘
+```text
+SigningInput = base64url(header) || "." || base64url(payload)
+signature    = base64url(RS256_Sign(privateKey_kid="2024-q3", SigningInput))
+Token        = SigningInput || "." || signature
 ```
 
 > [!NOTE]
@@ -188,14 +159,7 @@ TTL (`exp - iat`) là đánh đổi giữa **bảo mật** (ngắn = blast radiu
 | Refresh token | vài ngày–vài tuần | Sống lâu nhưng **opaque + revoke được** (xem §8) |
 | Service token | vài phút–1 giờ | Cấp lại dễ bằng client credentials |
 
-```diagram
-Công thức tư duy:
-   TTL_access  = đủ ngắn để lộ không nguy hiểm lâu
-               + đủ dài để không refresh mỗi vài giây
-   → 15' là điểm cân bằng phổ biến cho access
-
-Quyền càng nhạy cảm (admin, tài chính) → TTL càng ngắn (hoặc step-up auth riêng)
-```
+Chọn TTL đủ ngắn để giới hạn rủi ro và đủ dài để không gây refresh liên tục. Dựa vào scope, mức nhạy cảm, khả năng thu hồi và tải đo được của hệ thống.
 
 > [!IMPORTANT]
 > TTL access ảnh hưởng trực tiếp tới **overlap window khi xoay khóa** (xem [Key Rotation §7](/cryptography/key-rotation/)) và tới **độ trễ thu hồi** (xem [Revocation & Logout](/lifecycle/revocation-and-logout/)). Đừng chọn TTL dài "cho tiện" — nó kéo theo cả chuỗi hệ quả vận hành.
@@ -204,18 +168,11 @@ Quyền càng nhạy cảm (admin, tài chính) → TTL càng ngắn (hoặc ste
 
 ## 7. jti, kid & iat — ba field vận hành hay bị xem nhẹ
 
-```diagram
-jti (JWT ID): id DUY NHẤT cho mỗi token
-   → cần để: revoke chính xác 1 token, log/audit, chống replay (one-time token)
-   → sinh từ CSPRNG (vd 128-bit ngẫu nhiên), KHÔNG đoán được
-
-kid (Key ID, trong HEADER): trỏ verifier tới đúng public key trong JWKS
-   → luôn gắn kid của khóa ĐANG ACTIVE lúc cấp → cho phép xoay khóa không downtime
-
-iat (Issued At): thời điểm cấp
-   → dùng cho: tính tuổi token, "đăng xuất mọi thiết bị trước thời điểm T"
-     (từ chối mọi token có iat < T), phát hiện token quá cũ
-```
+| Field | Vai trò vận hành |
+| --- | --- |
+| `jti` | Định danh token cho audit hoặc thu hồi nhắm đích; không chống replay nếu thiếu cơ chế kiểm |
+| `kid` | Gợi ý khóa trong tập khóa đã tin cậy |
+| `iat` | Mốc cấp để kiểm tuổi hoặc thu hồi theo thời điểm nếu policy yêu cầu |
 
 > [!TIP]
 > `jti` + `iat` mở ra hai cơ chế thu hồi nhẹ: (1) denylist theo `jti` (revoke từng token — xem [Blacklist/Whitelist](/lifecycle/blacklist-whitelist/)); (2) `tokens_valid_after` theo user — đăng xuất toàn bộ bằng cách từ chối mọi token có `iat` trước mốc đó, không cần lưu danh sách token.
@@ -226,21 +183,15 @@ iat (Issued At): thời điểm cấp
 
 Sau đăng nhập, issuer thường cấp **cặp**: access (ngắn, JWT) + refresh (dài, nên **opaque + lưu store**).
 
-```diagram
-ĐĂNG NHẬP OK
-   │
-   ├─▶ access token  (JWT RS256, 15', mang claims/scope)   → client gọi API
-   │
-   └─▶ refresh token (opaque ngẫu nhiên, 7 ngày, lưu HASH ở DB)
-          → chỉ dùng để xin access mới ở /token; KHÔNG gọi API bằng nó
-```
+| Token được cấp | Client gửi tới |
+| --- | --- |
+| Access JWT, ví dụ TTL 15 phút | API đích trong audience |
+| Refresh opaque lưu hash phía issuer | Token endpoint; cần trạng thái để rotation hoặc revoke |
 
-```diagram
-Vì sao refresh nên OPAQUE + lưu store (không phải JWT tự-verify):
-   • Revoke được TỨC THÌ (xóa/đánh dấu ở DB) — JWT tự-verify thì không
-   • Hỗ trợ ROTATION + reuse detection (mỗi lần refresh đổi token mới;
-     nếu token cũ bị dùng lại → dấu hiệu bị trộm → thu hồi cả họ token)
-```
+**Vì sao refresh nên OPAQUE + lưu store (không phải JWT tự-verify)**
+
+- Revoke được TỨC THÌ (xóa/đánh dấu ở DB) — JWT tự-verify thì không
+- Hỗ trợ ROTATION + reuse detection (mỗi lần refresh đổi token mới; nếu token cũ bị dùng lại → dấu hiệu bị trộm → thu hồi cả họ token)
 
 > [!IMPORTANT]
 > Tách rõ vai trò: **access để gọi API (stateless, ngắn), refresh để gia hạn (stateful, dài, revoke được)**. Chi tiết hai loại và refresh rotation ở [Access Token vs Refresh Token](/lifecycle/access-token-vs-refresh-token/).
@@ -312,28 +263,9 @@ async function issueRefreshToken(user, sessionId) {
 
 ## 11. Tóm tắt — Cheat sheet
 
-```diagram
-╭────────────────────────────────────────────────────────────────╮
-│  CẤP TOKEN = đóng dấu danh tính (đã xác thực) thành claim ký   │
-│                                                                │
-│  PIPELINE:  xác thực → phân quyền (quyền HIỆN HÀNH) →          │
-│             dựng claims (tối thiểu) → kid active → ký → trả    │
-│                                                                │
-│  CLAIMS:  iss/sub/aud/iat/exp/jti + scope/roles (tối thiểu)    │
-│     sub = id (không PII) ; KHÔNG nhét secret/PII/dữ liệu lớn   │
-│                                                                │
-│  TTL:   access 5–15' | id 5–60' | refresh ngày–tuần (opaque)   │
-│         ngắn = blast radius nhỏ + revoke nhanh + overlap nhỏ   │
-│                                                                │
-│  FIELD VẬN HÀNH:                                               │
-│     jti (CSPRNG) → revoke/log/anti-replay                      │
-│     kid (header) → trỏ JWKS → xoay khóa không downtime         │
-│     iat → tuổi token + "logout mọi thiết bị trước T"           │
-│                                                                │
-│  CẶP: access (JWT ngắn, gọi API) + refresh (opaque dài, revoke)│
-│  Issuer CỐ ĐỊNH alg + TTL — không để client chọn.              │
-╰────────────────────────────────────────────────────────────────╯
-```
+- Xác thực chủ thể, tính quyền hiện hành, chọn audience và TTL.
+- Giữ claims tối thiểu và ký bằng khóa active phù hợp với policy.
+- Nếu có refresh token, quản lý theo phiên và không gửi cho resource API.
 
 **3 nguyên tắc xương sống:**
 

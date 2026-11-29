@@ -49,14 +49,11 @@ Doc này mổ chữ ký số từ viên gạch (hash) tới chữ ký hoàn ch�
 
 Chữ ký số giải đúng ba bài toán mà JSON thường bất lực:
 
-```diagram
-                       JSON thường        JWT (có chữ ký)
-                     ────────────────    ──────────────────
-  Ai cũng đọc được?        CÓ                  CÓ (payload base64url)
-  Ai cũng sửa được         CÓ                  KHÔNG (sửa → chữ ký bét)
-  mà không bị phát hiện?
-  Biết chắc ai phát hành?  KHÔNG              CÓ (verify = chứng minh nguồn)
-```
+| Câu hỏi | JSON chưa ký | JWS |
+| --- | --- | --- |
+| Đọc nội dung? | Có | Có; payload chỉ Base64URL |
+| Phát hiện sửa? | Không tự phát hiện | Có, nếu verify bằng khóa và policy tin cậy |
+| Xác minh bên phát hành? | Không | Theo khóa gắn với issuer và claims được kiểm |
 
 Cột bên phải chính là chữ ký số mang lại. Ba khả năng đó — **toàn vẹn, xác thực nguồn, không thể chối bỏ** — là ba thuộc tính an ninh cốt lõi, mổ ở §3.
 
@@ -90,18 +87,9 @@ Một chữ ký số "đúng" phải thoả mãn cả ba. JWT bỏ sót bất k�
 | **Xác thực nguồn** | Authenticity | Token do đúng server phát, không phải kẻ lạ giả. | Verify cần khóa đúng — kẻ lạ không có khóa để ký khớp |
 | **Không thể chối bỏ** | Non-repudiation | Server phát không thể nói "token này không phải tôi ký". | Mới thật sự đạt với **bất đối xứng** (RSA/ECDSA) — xem §10 |
 
-```diagram
-┌───────────────────────────────────────────────────────────────────────────┐
-│  Phân biệt tinh tế nhưng QUAN TRỌNG:                                      │
-│                                                                           │
-│  • Integrity    : "token này NGUYÊN VẸN hay đã bị sửa?"                   │
-│  • Authenticity : "token này do AI phát — đúng server hay kẻ giả?"        │
-│  • Non-repudiation : "người phát CÓ THỂ chối hay KHÔNG?"                  │
-│                                                                           │
-│  HMAC (đối xứng) đạt 2 cái đầu, KHÔNG đạt cái 3 — vì verifier cũng có     │
-│  khóa nên cũng có thể tự ký rồi đổ cho server. RSA/ECDSA đạt cả 3.        │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- **Integrity:** dữ liệu còn nguyên không?
+- **Authenticity:** khóa xác minh có thuộc issuer tin cậy không?
+- **Confidentiality:** người ngoài có đọc được không? Chữ ký không cung cấp thuộc tính này.
 
 > [!IMPORTANT]
 > Khi nghe "JWT có chữ ký nên an toàn", hãy hỏi ngược: **an toàn theo thuộc tính nào?** Với HMAC, bạn có toàn vẹn + xác thực (đủ cho phần lớn auth nội bộ), nhưng không có non-repudiation (vì cả hai bên giữ cùng một secret). Với RSA/ECDSA bạn có cả ba — đó là lý do các IdP công khai (Auth0, Google, Keycloak) dùng bất đối xứng cho `id_token`. Chi tiết mô hình tin cậy từng thuật toán ở [HMAC vs RSA vs ECDSA — Deep Dive](/cryptography/hmac-vs-rsa-vs-ecdsa/).
@@ -114,26 +102,18 @@ Trước khi có chữ ký, cần hiểu **hash** — vì mọi chữ ký đều
 
 Hash function mật mã (SHA-256, SHA-3...) nhận đầu vào **bất kỳ độ dài**, xuất ra một **chuỗi cố định độ dài** (256 bit = 32 byte cho SHA-256), với ba tính chất:
 
-```diagram
-ĐẦU VÀO (bất kỳ)                       HASH (256 bit cố định)
-─────────────────                      ──────────────────────
-"hello"              ─── SHA-256 ───▶  2cf24dba5fb0a30e26e83b2ac5b9e29e
-                                        1b76e43905b2c4f9b3d6e1f6c8a9b0c1
-"Toàn bộ Wikipedia tiếng Việt (GB)"  ▶  (vẫn 32 byte, nhưng khác hoàn toàn)
-```
+| Đầu vào UTF-8 | SHA-256 (hex) |
+| --- | --- |
+| `hello` | `2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824` |
+| `Hello` | `185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969` |
 
 Ba tính chất mật yếu của hash:
 
-```diagram
-① DETERMINISTIC  : cùng đầu vào → luôn cùng đầu ra (để verify lại được).
-② ONE-WAY         : có hash → KHÔNG suy ra được đầu vào (khả thi về tính toán).
-③ AVALANCHE       : đổi 1 bit đầu vào → đầu ra thay đổi ~50% bit (như lở tuyết).
-                   "hello"  → 2cf24dba5fb0a30e26e83b2ac5b9e29e...
-                   "Hello"  → 185f8db32271fe25f561a6fc938b2e26...
-                              (sửa 1 chữ, đầu ra khác từ byte đầu)
-```
+- **Xác định:** cùng đầu vào cho cùng hash.
+- **Một chiều:** không khả thi để tìm ngược đầu vào chỉ từ hash.
+- **Chống va chạm:** không khả thi để chủ động tìm hai đầu vào khác nhau có cùng hash.
 
-Tính chất ③ (avalanche) chính là lý do sửa 1 chữ trong payload JWT khiến chữ ký "bét hoàn toàn" — không có cách nào sửa token "một chút" cho chữ ký vẫn khớp. Mổ kỹ ở §8.
+Thay đổi nhỏ ở đầu vào thường làm hash thay đổi nhiều bit (hiệu ứng avalanche). Khi xác minh JWS, verifier phải dùng chính signing input nhận được; xem §8.
 
 > [!NOTE]
 > Hash **một mình** chưa phải chữ ký. Bất cứ ai cũng có thể tính `SHA-256(payload)` — nên một hash trần không chứng minh được ai phát hành (kẻ tấn công sửa payload, tự tính hash mới, dán vào — server tưởng nguyên). Hash chỉ trở thành chữ ký khi **kết hợp với một bí mật (key)** — đó là bước kế tiếp.
@@ -144,46 +124,19 @@ Tính chất ③ (avalanche) chính là lý do sửa 1 chữ trong payload JWT k
 
 HMAC (Hash-based Message Authentication Code) = hash **có trộn thêm một bí mật**. Cái bí mật này biến hash thường thành "hash mà chỉ ai có bí mật mới tính được".
 
-```diagram
-HMAC(K, message)  với K là bí mật:
-   ┌─────────────────────────────────────────────────────────────┐
-   │  1. Trộn K vào message theo công thức pad (ipad/opad)       │
-   │  2. Hash hai lần (HS256 = HMAC dùng SHA-256)                │
-   │  3. Kết quả 32 byte → base64url → chính là chữ ký           │
-   └─────────────────────────────────────────────────────────────┘
-
-Kẻ tấn công có payload + chữ ký, nhưng KHÔNG có K:
-   → không thể tính lại chữ ký khi sửa payload
-   → không thể "sửa token" mà vẫn hợp lệ.
-```
+HS256 dùng HMAC-SHA256 trên signing input, với shared secret `K`. Kết quả là MAC 32 byte; JWS Base64URL-encode các byte đó thành phần thứ ba. Dùng thư viện JOSE thay vì tự triển khai HMAC hoặc format token.
 
 ### Ví dụ tính tay (số nhỏ, để hiểu cơ chế)
 
 Giả sử (đơn giản hoá cực) hash là "cộng ASCII mod 10", và secret `K = 7`:
 
-```diagram
-payload = "role=user"
-   mã ASCII: 'r'=114 'o'=111 'l'=108 'e'=101 '='=61 'u'=117 's'=115 'e'=101 'r'=114
-   tổng = 942
-   HMAC = hash(K + payload) = (7 + 942) mod 10 = 9      ← chữ ký = "9"
+Ví dụ đồ chơi: tổng mã ASCII của `role=user` là 942; `(7 + 942) mod 10 = 9`. Phép cộng này **không phải HMAC** và không an toàn; chỉ minh họa việc bên gửi và bên nhận cùng dùng một giá trị `K` để tính lại kết quả.
 
-Kẻ tấn công sửa payload = "role=admin":
-   tổng thay đổi → HMAC(K, "role=admin") = (7 + ???) mod 10 = khác 9
-   → nhưng kẻ KHÔNG BIẾT K=7 nên không tính được chữ ký mới
-   → ghép "role=admin" với "9" cũ → server tính lại → KHÔNG KHỚP → reject.
-```
-
-Số thật phức tạp hơn nhiều (SHA-256 lặp 64 vòng), nhưng cơ chế y hệt: **bí mật K là thứ phân biệt "hash trần" (ai cũng tính) với "chữ ký HMAC" (chỉ người giữ K mới tính)**.
+HMAC thực tế dùng cấu trúc hai lớp băm và key pads. Điểm cần nhớ: hash không khóa ai cũng tính được; tạo MAC hợp lệ cần biết khóa bí mật.
 
 ### Trong JWT, chữ ký trông thế nào
 
-```diagram
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9           ← header  (base64url của {"alg":"HS256","typ":"JWT"})
-.
-eyJzdWIiOiJ1c2VyLTQyIiwicm9sZSI6InVzZXIifQ     ← payload (base64url của JSON)
-.
-5LWms...rJQ                                     ← SIGNATURE = base64url( HMAC-SHA256(K, header.payload) )
-```
+Một JWS dùng HS256 có phần thứ ba `BASE64URL(HMAC-SHA256(K, header.payload))`. Header và payload trong biểu thức là hai phần đã encode, không phải JSON parse lại.
 
 Chữ ký HMAC-SHA256 luôn dài đúng **43 ký tự** (32 byte → base64url). Đó là "dấu vân tay" của cả header + payload dưới secret K.
 
@@ -198,27 +151,20 @@ HMAC có một hạn chế kiến trúc: **người verify cũng cần bí mật
 
 RSA tách hai vai trò: **private key** (chỉ để ký, giữ kín) và **public key** (ai cũng có, chỉ để verify). Kẻ có public key **không thể** ký.
 
-```diagram
-                  RSA (RS256 trong JWT)
-   ┌──────────────────┐                       ┌──────────────────┐
-   │   Auth server    │  private key (d, n)   │  Resource server │
-   │   ── KÝ ──       │ ─────────────────────▶│  ── VERIFY ──    │
-   │   sig = m^d mod n│                       │  m^e mod n ==?   │
-   └──────────────────┘                       │  hash(payload)   │
-                                              └──────────────────┘
-                       public key (e, n)
-   ─────────────────────────────────────────▶ (phát qua JWKS — ai cũng tải được)
-
-  • Người verify CÓ public key (e, n) → verify được
-  • Nhưng KHÔNG có private key d → KHÔNG ký được
-  → lộ public key không gây hại; lộ private key mới sập.
+```d2 title="Private key ở issuer; resource server chỉ cần public key"
+direction: right
+issuer: Auth Server giữ private key
+jwt: JWS ký bằng RS256
+api: Resource Server giữ public key tin cậy
+issuer -> jwt: Ký trên signing input
+jwt -> api: Nhận và kiểm chữ ký
 ```
 
 ### Cơ chế (đơn giản hoá)
 
 RSA dựa vào toán lũy thừa modulo với số cực lớn. Tinh giản với số nhỏ (chỉ để thấy hình dáng):
 
-```diagram
+```text
 Giả sử n = 33 (= 3 × 11), public exponent e = 3, private d = 7.
   Ký:     sig = message^d  mod n  = message^7 mod 33
   Verify: sig^e mod n     == message   (vì (m^d)^e = m^(d·e) = m^1 mod n)
@@ -228,11 +174,11 @@ Toán thật dùng `n` ~ 2048 bit (RSA-2048), `d`/`e` được sinh từ hai s�
 
 ### Kết quả trong JWT
 
-```diagram
-RS256 → chữ ký dài 256 byte (base64url → 342 ký tự)
-        → token to hơn HS256 nhiều (43 ký tự) — cái giá của verify công khai.
-ES256 (ECDSA) → 64 byte → nhỏ hơn, nhanh hơn, xem HMAC vs RSA vs ECDSA.
-```
+| Thuật toán | Độ dài chữ ký thô | Ký tự Base64URL |
+| --- | --- | --- |
+| HS256 | 32 byte | 43 |
+| RS256 (RSA-2048) | 256 byte | 342 |
+| ES256 | 64 byte | 86 |
 
 > [!TIP]
 > Khi có nhiều service verify token (microservices), **chọn bất đối xứng**: auth server giữ private key, các service tải public key từ JWKS endpoint để verify (xem [JWK & JWKS — Deep Dive](/cryptography/jwk-and-jwks/)). Một service bị xâm nhập chỉ lộ public key → vô hại, không thể giả token. Với HMAC, một service lộ là cả cụm sập vì secret chia sẻ.
@@ -243,28 +189,7 @@ ES256 (ECDSA) → 64 byte → nhỏ hơn, nhanh hơn, xem HMAC vs RSA vs ECDSA.
 
 Đây là một JWT thật (RS256), tách từng phần để thấy chữ ký nằm đâu:
 
-```diagram
-┌─ HEADER (base64url) ──────────────────────────────────────────────────────┐
-│ eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiIsImtpZCI6InJvdC0yMDI0In0               │
-│ decode → {"typ":"JWT","alg":"RS256","kid":"rot-2024"}                     │
-│   alg: RS256 = RSA + SHA-256                                              │
-│   kid: định danh khóa (để JWKS biết lấy public key nào verify)            │
-└───────────────────────────────────────────────────────────────────────────┘
-                                    .
-┌─ PAYLOAD (base64url) ────────────────────────────────────────────────────┐
-│ eyJzdWIiOiJ1c2VyLTQyIiwicm9sZSI6InVzZXIiLCJleHAiOjE3MzU2ODk2MDB9         │
-│ decode → {"sub":"user-42","role":"user","exp":1735689600}                │
-│   AI CŨNG ĐỌC ĐƯỢC — đây là điểm người mới sốc nhất.                     │
-└──────────────────────────────────────────────────────────────────────────┘
-                                    .
-┌─ SIGNATURE (base64url, 342 ký tự với RS256) ─────────────────────────────┐
-│ kT8x...2wE                                                               │
-│ = base64url( RSA-Sign(privateKey, SHA-256(header + "." + payload)) )     │
-│                                                                          │
-│  Chỉ phần này là "chứng minh". Phần kia ai cũng có thể fake được nếu     │
-│  server quên verify. Phần này không fake được nếu không có private key.  │
-└──────────────────────────────────────────────────────────────────────────┘
-```
+Trong RS256, protected header có thể chứa `{"typ":"JWT","alg":"RS256","kid":"rot-2024"}`. Decode chỉ đọc metadata. Chữ ký liên kết chính xác hai phần Base64URL với khóa RSA tin cậy; verifier không lấy độ tin cậy từ `kid` hoặc `alg` tự khai.
 
 Quy trình verify ở server (theo đúng chuẩn JWT):
 
@@ -293,22 +218,14 @@ claims -> reject: Không
 
 Sửa một ký tự trong payload JWT, chữ ký cũ **chắc chắn** không khớp. Hiệu ứng này gọi là **avalanche** — "lở tuyết" — của hàm băm mật mã.
 
-```diagram
-Hash của hai payload chỉ khác 1 ký tự (dùng SHA-256):
-
-  payload A: {"role":"user"}    → SHA-256 → 9b74c9897bac770ffc029102...
-  payload B: {"role":"admin"}   → SHA-256 → 8c723a0fa70b1110d9bf1eaa...
-
-  So sánh byte-cập-byte: ~50% số bit khác nhau — KHÔNG có tính "sửa nhẹ".
-```
+| Đầu vào UTF-8 | SHA-256 (hex) |
+| --- | --- |
+| `{"role":"user"}` | `6b3061507ef8cc2ca95320f790a9f9ccb3c850ae081df4b6f6e56e40d57203e4` |
+| `{"role":"admin"}` | `78f00e6526ea513465c83fdfe6eb9a999a3f405cb023ddfabc26a2f24c8cb148` |
 
 Hệ quả thực tế: **không tồn tại** "sửa token một chút cho chữ ký vẫn khớp". Hai khả năng duy nhất:
 
-```diagram
-① Sửa payload → tính lại chữ ký     : CẦN khóa K (HMAC) hoặc private key (RSA).
-                                        Kẻ tấn công không có → không làm được.
-② Sửa payload, KHÔNG tính lại chữ ký: chữ ký cũ ≠ chữ ký đúng → server reject.
-```
+Giữ nguyên chữ ký nhưng thay payload thì verifier không còn xác minh được signing input. Nếu verifier không kiểm chữ ký, hash minh họa ở trên không tự bảo vệ token.
 
 Đây là lý do chữ ký số gọi là **tamper-evident** (làm sai thì phát hiện được), chứ không phải tamper-proof (ngăn không cho đụng — trên đường truyền ai cũng đụng được, vấn đề là server sẽ biết).
 
@@ -321,19 +238,10 @@ Hệ quả thực tế: **không tồn tại** "sửa token một chút cho ch�
 
 Phân biệt này thường bị nhầm, và nhầm thì thiết kế sai:
 
-```diagram
-┌────────────────────────────────────────────────────────────────────────────┐
-│  TAMPER-EVIDENT  (JWT/JWS thuộc loại này)                                  │
-│     Có thể sửa token trên đường truyền — NHƯNG server PHÁT HIỆN được       │
-│     (chữ ký không khớp) và reject.                                         │
-│     Giống "niêm phong chuối": ai cũng bóc được, nhưng bóc ra là biết.      │
-│                                                                            │
-│  TAMPER-PROOF                                                              │
-│     Sửa KHÔNG được — không có cách nào đụng vào nội dung.                  │
-│     JWT KHÔNG thuộc loại này (payload base64url, đụng được).               │
-│     Muốn tamper-proof cần mã hoá ở lớp truyền (TLS) + bảo mật lưu trữ.     │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+| Thuộc tính | Nghĩa trong JWS |
+| --- | --- |
+| Tamper-evident | Có thể sửa chuỗi; verifier phát hiện chữ ký không khớp nếu không ký lại hợp lệ |
+| Không tự chống sửa vật lý | JWS không ngăn ai đó thay bytes trên đường truyền; HTTPS vẫn cần thiết |
 
 Hệ quả cho thiết kế:
 
@@ -349,20 +257,10 @@ Hệ quả cho thiết kế:
 
 Thuộc tính thứ ba (non-repudiation = "không thể chối bỏ") là chỗ HMAC và RSA/ECDSA **khác nhau hẳn** về mô hình tin cậy.
 
-```diagram
-HMAC (đối xứng) — KHÔNG có non-repudiation:
-   Auth server và Resource server CÙNG GIỮ secret K.
-   → cả hai đều có khả năng ký token hợp lệ.
-   → nếu có tranh chấp ("token này ai ký?"), auth server có thể đổ:
-       "không phải tôi, chính resource server tự ký rồi đổ cho tôi"
-   → không chứng minh được ai ký — vì cả hai đều có K.
-
-RSA/ECDSA (bất đối xứng) — CÓ non-repudiation:
-   Chỉ auth server có private key.
-   → chỉ MỘT bên có thể ký token hợp lệ.
-   → nếu token verify bằng public key của auth server → CHẮC CHẮN do auth server ký.
-   → auth server KHÔNG THỂ chối (không ai khác có private key).
-```
+| Họ thuật toán | Ai có thể tạo chữ ký hoặc MAC? |
+| --- | --- |
+| HMAC | Mọi bên biết shared secret, kể cả verifier |
+| RSA/ECDSA | Chỉ bên có private key; bên giữ public key chỉ verify |
 
 Bảng so sánh mô hình tin cậy:
 
@@ -382,31 +280,16 @@ Bảng so sánh mô hình tin cậy:
 
 Ba khái niệm hay bị trộn. Phân biệt một lần cho rõ:
 
-```diagram
-┌──────────────┬─────────────────────────┬───────────────────────────────────┐
-│ Khái niệm    │ Che giấu nội dung?      │ Chống sửa / chứng minh nguồn?     │
-├──────────────┼─────────────────────────┼───────────────────────────────────┤
-│ HASH (SHA-2) │ ❌ Không (chỉ tóm tắt)   │ ❌ Không (ai cũng tính được)     │
-│ MAC (HMAC)   │ ❌ Không                 │ ✓ Chống sửa + xác thực nguồn     │
-│              │                         │   (cần bí mật chung)              │
-│ SIGNATURE    │ ❌ Không                 │ ✓ Chống sửa + nguồn + non-repud. │
-│ (RSA/ECDSA)  │                         │   (cần cặp khóa)                  │
-│ ENCRYPTION   │ ✓ Có                    │ ❌ Một mình KHÔNG (cần thêm MAC)  │
-│ (AES/RSA-enc)│                         │   → mã hoá bản rõ không chống sửa │
-└──────────────┴─────────────────────────┴───────────────────────────────────┘
-```
+| Kỹ thuật | Giấu nội dung? | Xác minh tính toàn vẹn và nguồn? |
+| --- | --- | --- |
+| Hash không khóa (SHA-256) | Không | Chỉ so khớp dữ liệu nếu đã có digest tin cậy |
+| MAC (HMAC) | Không | Có, trong nhóm giữ cùng bí mật |
+| Chữ ký (RSA/ECDSA) | Không | Có, nếu public key đã được tin cậy |
+| AEAD (AES-GCM) | Có | Kiểm tính toàn vẹn theo khóa mã hóa; không thay thế mọi vai trò của chữ ký |
 
-```diagram
-┌───────────────────────────────────────────────────────────────────────────┐
-│  JWT (JWS)  = MAC hoặc SIGNATURE, KHÔNG phải ENCRYPTION                   │
-│     • HS256 = MAC (HMAC-SHA256)                                           │
-│     • RS256 = SIGNATURE (RSA + SHA-256)                                   │
-│     • ES256 = SIGNATURE (ECDSA + SHA-256)                                 │
-│  Tất cả đều KHÔNG giấu nội dung — payload base64url đọc được.             │
-│                                                                           │
-│  Muốn giấu → JWE (JSON Web Encryption), một chuẩn KHÁC, dùng AES + RSA.   │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- **HS256:** dùng MAC với shared secret.
+- **RS256/ES256:** dùng chữ ký bất đối xứng.
+- **JWE:** dùng khi cần bảo mật nội dung; đó không phải mục đích của JWS.
 
 > [!IMPORTANT]
 > Câu hỏi phổ biến nhất: **"JWT có mã hoá không?"** Đáp: KHÔNG — JWT bạn dùng hằng ngày (JWS) chỉ **ký**, payload đọc được bằng base64url. Muốn **mã hoá** phải dùng JWE (5 phần thay vì 3). Nhầm hai cái này dẫn đến đặt secret vào payload → lộ ngay. Chi tiết ở [JWE — Token mã hoá](/cryptography/jwe-encrypted-token/) và [Encoding vs Encryption](/fundamentals/encoding-vs-encryption/).
@@ -519,27 +402,9 @@ const { payload } = await jwtVerify(token, publicKey, {
 
 ## 14. Tóm tắt — Cheat sheet
 
-```diagram
-┌──────────────────────── CHỮ KÝ SỐ TRONG JWT — MỘT KHUNG ───────────────────┐
-│                                                                            │
-│  Chữ ký = hash + bí mật. HMAC = bí mật chung; RSA/ECDSA = cặp khóa.        │
-│  Mục đích: KHÔNG giấu (payload vẫn đọc được) — chỉ CHỐNG SỬA + CHỨNG MINH  │
-│  NGUỒN.                                                                    │
-│                                                                            │
-│  BA THUỘC TÍNH:                                                            │
-│     • Integrity    (toàn vẹn)        — sửa 1 bit → phát hiện (avalanche)   │
-│     • Authenticity (xác thực nguồn)  — chỉ đúng server mới ký khớp         │
-│     • Non-repudiation               — chỉ bất đối xứng mới có              │
-│                                                                            │
-│  TAMPER-EVIDENT ≠ TAMPER-PROOF:                                            │
-│     Ai cũng sửa token trên đường truyền — NHƯNG server PHÁT HIỆN được.     │
-│     TLS che giấu, chữ ký chống sửa: hai lớp bổ sung nhau.                  │
-│                                                                            │
-│  CHỌN THUẬT TOÁN THEO KIẾN TRÚC:                                           │
-│     • Một bên ký+verify (monolith) → HMAC (HS256)                          │
-│     • Nhiều bên verify, một bên ký    → RSA/ECDSA + JWKS                   │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+- Ký trên `BASE64URL(header) + "." + BASE64URL(payload)`; không serialize lại khi verify.
+- Dùng khóa và allowlist thuật toán từ cấu hình tin cậy.
+- Chữ ký đúng vẫn cần kiểm issuer, audience, thời hạn và quyền.
 
 ```
 5 ĐIỂM GHIM:

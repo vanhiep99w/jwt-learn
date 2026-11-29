@@ -29,19 +29,10 @@ description: "Hai họ tấn công đối nghịch nhắm vào token ở client:
 
 XSS và CSRF hay bị gộp chung nhưng là **hai cơ chế ngược nhau**, và biện pháp chống cái này đôi khi mở cửa cho cái kia.
 
-```
-┌──────────────────────────────── XSS ────────────────────────────────┐
-│  Attacker CHẠY ĐƯỢC JavaScript trong trang của nạn nhân.            │
-│  → script ĐỌC token (nếu JS đọc được) rồi gửi đi / tự gọi API.       │
-│  → "tôi đọc được bí mật của bạn"                                     │
-└──────────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────── CSRF ───────────────────────────────┐
-│  Attacker KHÔNG đọc được gì, nhưng LỪA trình duyệt nạn nhân TỰ gửi   │
-│  request tới site thật — trình duyệt tự đính kèm COOKIE.             │
-│  → "tôi không thấy bí mật, nhưng bắt trình duyệt bạn dùng nó hộ tôi" │
-└──────────────────────────────────────────────────────────────────────┘
-```
+| Rủi ro | Ranh giới | Phòng thủ |
+| --- | --- | --- |
+| XSS | Script chạy trong origin có thể đọc dữ liệu hoặc dùng phiên đang mở | Render an toàn, giảm script không tin cậy, CSP và giữ OAuth token ở server khi dùng BFF |
+| CSRF | Request không chủ ý có thể tự mang cookie | Kiểm Origin và CSRF token; SameSite theo thiết kế |
 
 ```
 KHÁC BIỆT CỐT LÕI:
@@ -75,20 +66,7 @@ Một khi script chạy trong origin nạn nhân, nó có quyền NHƯ trang đ�
    • sửa DOM, ghi keylogger, gửi dữ liệu ra ngoài
 ```
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  SỰ THẬT KHẮC NGHIỆT: nếu attacker chạy được JS trong trang bạn,            │
-│  thì "token để đâu" chỉ quyết định attacker lấy token DỄ tới mức nào,       │
-│  chứ không quyết định được/mất.                                            │
-│     • localStorage → đọc trực tiếp 1 dòng → trộm trọn token (kể cả refresh) │
-│     • memory       → khó "đọc bừa", nhưng script vẫn có thể hook fetch/     │
-│                      chặn lúc token được dùng → trộm được, chỉ khó hơn      │
-│     • httpOnly cookie → KHÔNG đọc được token, nhưng script vẫn GỌI được API │
-│                      bằng cookie (ride session) trong lúc nạn nhân online   │
-│  ⇒ phòng tuyến THẬT chống XSS là NGĂN script chạy (CSP + escape), không chỉ │
-│    là chọn nơi lưu.                                                        │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+Không cho JavaScript đọc cookie giúp giảm lộ credential, nhưng không ngăn script độc gọi API theo phiên. Phòng XSS ngay tại chỗ render và áp kiểm quyền cho từng request.
 
 > [!WARNING]
 > Đừng coi "để token trong memory/httpOnly" là chống được XSS. Nó **giảm thiệt hại** (không bị trộm refresh token sống-lâu) nhưng XSS đang chạy vẫn ride được phiên hiện tại. Phòng thủ gốc là **không cho XSS xảy ra**: escape output, Content-Security-Policy, tránh `innerHTML`/`dangerouslySetInnerHTML` với dữ liệu chưa làm sạch.
@@ -220,22 +198,10 @@ policy -> reject: Không
 
 ## 7. Nghịch lý httpOnly: chặn XSS lại mở CSRF
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  ĐÁNH ĐỔI TRUNG TÂM:                                                       │
-│                                                                             │
-│  Token trong JS (localStorage / memory, gửi qua Authorization header):     │
-│     ✓ KHÔNG bị CSRF (header không tự gửi cross-site)                        │
-│     ✗ phơi ra XSS (JS đọc được / hook được)                                 │
-│                                                                             │
-│  Token trong cookie httpOnly (trình duyệt tự gửi):                         │
-│     ✓ KHÔNG bị XSS ĐỌC (httpOnly)                                          │
-│     ✗ phơi ra CSRF (cookie tự gửi cross-site) → CẦN chống CSRF             │
-│                                                                             │
-│  ⇒ Không có "thắng cả hai" miễn phí. Mỗi lựa chọn KÉO THEO một biện pháp    │
-│    bù: chọn JS → phải diệt XSS (CSP/escape); chọn cookie → phải diệt CSRF.  │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+| Cách gửi credential | Đánh đổi |
+| --- | --- |
+| Bearer header do app gắn | Không tự gửi cross-site như cookie, nhưng script trong origin có thể đọc hoặc dùng credential tùy thiết kế |
+| Cookie HttpOnly | Không đọc trực tiếp bằng JavaScript; vẫn cần chống CSRF và XSS |
 
 ```
 GIẢI PHÁP THỰC TẾ PHỔ BIẾN (kết hợp tốt nhất hai mặt):
@@ -363,34 +329,9 @@ Content-Security-Policy:
 
 XSS và CSRF là hai họ nổi tiếng nhất, nhưng token còn bị trộm qua nhiều đường khác. Threat model đầy đủ phải tính cả chúng:
 
-```
-┌───────────────────────────────────────────────────────────────────────────┐
-│  ① MITM / sniff trên đường truyền                                          │
-│     HTTP trần / TLS bị hạ cấp → kẻ giữa đọc trọn token trong request.       │
-│     VÁ: TLS bắt buộc + HSTS (chống hạ cấp) + certificate pinning (mobile).  │
-│                                                                             │
-│  ② Token rò vào LOG / URL / Referer                                        │
-│     token trong query string → vào access log (LB/CDN/app), lịch sử trình  │
-│     duyệt, header Referer khi tải tài nguyên ngoài.                        │
-│     VÁ: token ở Authorization header; không bao giờ log token; scrub log.   │
-│                                                                             │
-│  ③ Dependency độc / supply-chain (npm bị nhiễm)                            │
-│     một thư viện JS bị chèn mã độc chạy NGAY trong origin bạn → tương đương │
-│     XSS: đọc được mọi thứ JS đọc được (localStorage, hook fetch).          │
-│     VÁ: CSP (giới hạn nơi gửi dữ liệu ra), SRI, khóa version, audit deps,   │
-│         token sống-lâu KHÔNG để chỗ JS đọc (httpOnly).                     │
-│                                                                             │
-│  ④ Browser extension độc / malware trên máy nạn nhân                       │
-│     extension có quyền đọc trang → đọc token client-side.                   │
-│     VÁ: giới hạn (server-side khó kiểm soát máy client); httpOnly + DPoP    │
-│         (token trộm vẫn vô dụng nếu thiếu proof-of-possession — xem         │
-│         Threat Model §9) là phòng thủ mạnh nhất ở đây.                     │
-│                                                                             │
-│  ⑤ Lộ refresh token ở server / backup / Git                               │
-│     refresh token / secret commit nhầm vào repo, lộ trong backup/dump DB.   │
-│     VÁ: không commit secret; mã hóa store; rotation + reuse detection.      │
-└───────────────────────────────────────────────────────────────────────────┘
-```
+- Dùng TLS cho mọi chặng chứa credential.
+- Không đưa token vào URL, log, analytics hoặc thông báo lỗi.
+- Giảm cơ hội token tồn tại ở nơi script đọc được; dùng TTL giới hạn và cơ chế thu hồi phù hợp.
 
 > [!IMPORTANT]
 > Đường ③ (supply-chain) đáng sợ vì nó **biến mọi app có dependency JS thành nạn nhân XSS tiềm tàng** mà không cần lỗi code của bạn — chỉ cần một package trong cây phụ thuộc bị chiếm. Đây là lý do mạnh để (a) refresh token ở `httpOnly` (mã độc trong bundle vẫn không đọc được), (b) CSP giới hạn `connect-src` (mã độc khó gửi token ra domain lạ), và (c) cân nhắc [BFF](/security/secure-storage/) cho hệ nhạy cảm.
@@ -487,29 +428,9 @@ Khắc phục:   chuyển token sang Authorization header; không bao giờ đ�
 
 ## 15. Tóm tắt — Cheat sheet
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│  XSS  = attacker CHẠY JS trong trang bạn → ĐỌC/ride token                  │
-│  CSRF = attacker LỪA trình duyệt TỰ gửi request kèm COOKIE                 │
-│                                                                            │
-│  QUY LUẬT:                                                                 │
-│    JS đọc được   → XSS trộm được   (localStorage/sessionStorage = tránh)   │
-│    trình duyệt tự gửi → CSRF lợi dụng được (cookie → cần SameSite)         │
-│                                                                            │
-│  NGHỊCH LÝ httpOnly:                                                       │
-│    token trong JS  → không CSRF nhưng phơi XSS                             │
-│    token trong cookie httpOnly → không XSS-đọc nhưng phơi CSRF             │
-│    ⇒ không có "thắng cả hai" miễn phí                                      │
-│                                                                            │
-│  CÔNG THỨC THỰC TẾ:                                                        │
-│    access  → MEMORY + Authorization header (không CSRF)                    │
-│    refresh → httpOnly + Secure + SameSite + Path=/token                    │
-│    + CSP nghiêm & escape (diệt XSS) + TLS (diệt sniff)                     │
-│    + rotation/reuse detection (giảm thiệt hại nếu lỡ trộm)                 │
-│                                                                            │
-│  PHÒNG THỦ NHIỀU LỚP: 1 ngăn XSS  2 giảm thiệt hại  3 chống CSRF  4 TLS    │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
+- **XSS:** bảo vệ điểm render; `HttpOnly` chỉ ngăn đọc trực tiếp, không ngăn mọi thao tác theo phiên.
+- **CSRF:** bảo vệ các endpoint dùng cookie bằng chính sách SameSite và kiểm CSRF theo thiết kế.
+- **Cả hai:** dùng quyền và TTL tối thiểu, không để raw token lọt log.
 
 **3 nguyên tắc xương sống:**
 

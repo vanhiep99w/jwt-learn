@@ -37,15 +37,7 @@ Một team xây dựng cổng thanh toán, phát JWT cho session người dùng.
 
 Họ dùng RS256, verify đúng chữ ký, allowlist thuật toán, kiểm `exp` — tưởng như đủ. Rồi một ngày QA mở DevTools, copy token đang lưu trong `localStorage`, dán vào jwt.io, và thấy **toàn bộ payload hiện ra rõ mồn một**: số tài khoản, số dư, cả số CCCD. Không cần phá gì cả — chỉ cần dán.
 
-```diagram
-TOKEN (RS256, ký đúng):
-   eyJhbGciOiJSUzI1NiJ9.eyJzdWIi...PAYLOAD....<signature>
-
-Bước 1: tách lấy phần PAYLOAD
-Bước 2: base64url decode   ← BIẾN ĐỔI ĐẢO NGƯỢC, AI CŨNG LÀM ĐƯỢC
-Bước 3: đọc JSON: { account: "...", balance: 152000000, ssn: "..." }
-   ↑ KHÔNG CẦN KHÓA, KHÔNG CẦN PHÁ CHỮ KÝ
-```
+JWS có chữ ký vẫn để payload ở dạng đọc được sau Base64URL decode. Nếu có claim nhạy cảm, trước hết xem có thể bỏ claim khỏi token hay không; nếu bên nhận buộc phải có dữ liệu, cân nhắc JWE.
 
 Vấn đề không phải chữ ký yếu — chữ ký [chống giả, không che giấu](/cryptography/digital-signature/). Base64url là **mã hoá đảo ngược** (encoding), không phải bảo mật; chi tiết ở [Encoding vs Encryption](/fundamentals/encoding-vs-encryption/). Mọi proxy, gateway, browser extension, log middleware, hay kẻ tấn công man-in-the-middle (dù TLS có che mạng) đều có thể đọc payload nếu lỡ chạm được token.
 
@@ -58,27 +50,15 @@ Vấn đề không phải chữ ký yếu — chữ ký [chống giả, không c
 
 Đặt cạnh nhau cho rõ ranh giới:
 
-```diagram
-                       JWS (ký)                  JWE (mã hoá)
-                     ─────────────              ──────────────
-  Payload đọc được?      CÓ (base64url)            KHÔNG (đã mã hoá)
-  Payload sửa được       KHÔNG (chữ ký bét)        KHÔNG (tag AEAD bét)
-  mà không bị phát hiện?
-  Che giấu nội dung?     KHÔNG                     CÓ
-  Chống giả mạo?         CÓ (verify chữ ký)        CÓ (cần đúng key để decrypt;
-                                                   ngoài ra thường ký *trên* header)
-```
+| Câu hỏi | JWS đã ký | JWE với AEAD |
+| --- | --- | --- |
+| Đọc plaintext? | Có; payload chỉ encode | Cần khóa giải mã phù hợp |
+| Thay bytes mà vẫn được chấp nhận? | Không, nếu chữ ký được verify đúng | Không, nếu tag được kiểm đúng |
+| Xác minh bên phát hành? | Kiểm chữ ký theo khóa tin cậy | Không tự thay thế xác minh issuer; tùy yêu cầu có thể dùng nested signed JWT |
 
 Cách dễ nhớ: tưởng tượng **lá thư gửi qua bưu điện**.
 
-```diagram
-JWS = tờ giấy có DẤU SEAL của người gửi, nằm trong TÚI TRONG SUỐT.
-      → Ai cũng ĐỌC được nội dung (túi trong suốt),
-        nhưng KHÔNG AI SỬA được mà không bể seal.
-
-JWE = tờ giấy nằm trong PHONG BÌ DÁN KÍN, chỉ người nhận CÓ CHÌA mới mở.
-      → Ai cũng THẤY có phong bì, nhưng KHÔNG ĐỌC được nội dung.
-```
+JWS giống lá thư có dấu xác thực nhưng ở trong túi trong suốt. JWE giống phong bì kín: người bên ngoài không đọc được nội dung, nhưng để chứng minh người viết là ai có thể vẫn cần chữ ký bên trong.
 
 Một điểm then chốt: JWE dùng **mã hoá đối xứng** cho nội dung (nhanh, có chế độ AEAD). Vậy server decrypt lấy "chìa mở phong bì" ở đâu? Đó là bài toán **key management** — và JWE giải nó bằng một lớp mã hoá thứ hai, mổ ở §5–§6.
 
@@ -88,15 +68,8 @@ Một điểm then chốt: JWE dùng **mã hoá đối xứng** cho nội dung (
 
 **JWE (JSON Web Encryption, RFC 7516)** là chuẩn mã hoá một nội dung (thường là JSON, nhưng có thể là bất kỳ byte nào) thành một token base64url **không đọc được** trừ khi có đúng khóa. Khác với [JWS ký trên header.payload](/internals/header-payload-signature/), JWE **mã hoá** payload, đồng thời sinh một *authentication tag* để chống sửa.
 
-```diagram
-         ┌─────────── JWE bảo vệ hai thứ cùng lúc ───────────┐
-         │                                                   │
-         │   ① Confidentiality  — nội dung bị CHE (giấu)     │
-         │   ② Integrity        — không sửa được (giống JWS) │
-         │      (đạt qua AEAD tag, không cần chữ ký riêng)   │
-         │                                                   │
-         └───────────────────────────────────────────────────┘
-```
+- **Confidentiality:** giữ plaintext bí mật với bên không có khóa.
+- **Integrity:** từ chối dữ liệu nếu tag xác thực không khớp.
 
 > [!NOTE]
 > JWE **không thay thế** JWS — chúng giải bài toán khác nhau. Bạn có thể **ký rồi mã hoá** (JWS nằm trong JWE) khi cần cả chống giả *và* che giấu. Nhưng đa số trường hợp thực tế chỉ cần một trong hai, và thường đó là JWS (xem [§9](#9-khi-nào-thật-sự-cần-jwe-gần-như-là-không-bao-giờ)).
@@ -107,13 +80,10 @@ Một điểm then chốt: JWE dùng **mã hoá đối xứng** cho nội dung (
 
 JWS gọn 3 phần (`header.payload.signature`). JWE cần **5 phần** vì nó phải mang theo cả khóa phiên, vector khởi tạo, ciphertext, lẫn tag xác thực:
 
-```diagram
-JWS:  header  .  payload  .  signature
-      (3 phần, ký)
-
-JWE:  header  .  encrypted_key  .  iv  .  ciphertext  .  tag
-      (5 phần, mã hoá)
-```
+| Định dạng | Các phần |
+| --- | --- |
+| JWS Compact | `header.payload.signature` |
+| JWE Compact | `header.encrypted_key.iv.ciphertext.tag` |
 
 Một token JWE thật (compact serialization) trông thế này:
 
@@ -127,23 +97,13 @@ XFBoMYUZodetZdvTiFvSkQ
 
 Mổ từng phần:
 
-```diagram
-① header          → JSON: { "alg": "RSA-OAEP", "enc": "A256GCM" }
-                     base64url. Nói TRƯỚC sẽ dùng_alg_ và _enc_ nào.
-
-② encrypted_key   → CEK (Content Encryption Key) đã bị mã hoá bằng
-                     public key của người nhận (xem §5). Mỗi người nhận
-                     một encrypted_key riêng.
-
-③ iv              → Initialization Vector (nonce) ngẫu nhiên cho AEAD.
-                     Mỗi token một iv khác → cùng plaintext ra ciphertext khác.
-
-④ ciphertext      → payload THẬT đã mã hoá bằng CEK + iv. Đây là phần
-                     KHÔNG ĐỌC ĐƯỢC nếu thiếu key.
-
-⑤ tag             → Authentication Tag do GCM sinh ra. Đổi 1 bit ở
-                     ciphertext/iv/header → tag không khớp → reject.
-```
+| Phần | Dữ liệu |
+| --- | --- |
+| `header` | Protected header Base64URL; `alg` cho key management, `enc` cho content encryption |
+| `encrypted_key` | CEK đã bọc nếu dùng key wrapping; rỗng với `dir` |
+| `iv` | Initialization vector theo yêu cầu của thuật toán |
+| `ciphertext` | Payload đã mã hóa |
+| `tag` | Authentication tag để xác nhận tính toàn vẹn |
 
 <Callout type="warn" title="Đừng nhầm iv với secret">
 Phần <code>iv</code> (và cả <code>header</code>, <code>tag</code>) <b>không phải bí mật</b> — chúng công khai đi cùng token mà vẫn an toàn, như vốn dĩ của AEAD. Bí mật duy nhất là <code>CEK</code> (giấu trong <code>encrypted_key</code>) và khóa người nhận dùng mở <code>encrypted_key</code>. Đừng bao giờ "che giấu" iv hay cố code tay mã hoá thay vì dùng thư viện.
@@ -155,18 +115,7 @@ Phần <code>iv</code> (và cả <code>header</code>, <code>tag</code>) <b>khôn
 
 Câu hỏi phải đặt: tại sao JWE tách ra **hai lớp** thay vì mã hoá thẳng payload bằng public key RSA? Vì lý do rất thực tế:
 
-```diagram
-RSA mã hoá thẳng payload:
-   • Chậm     — RSA encrypt từng byte rất tốn (và giới hạn ~245 byte!)
-   • Cồng kềnh — RSA 2048-bit cho ciphertext ~256 byte mỗi block
-   • Không có AEAD — RSA thuần không cho authentication tag
-
-AES-GCM mã hoá payload:
-   • Nhanh    — phần cứng CPU có instruction riêng (AES-NI)
-   • Không giới hạn độ dài
-   • Có AEAD  — tặng kèm tag chống sửa
-   • NHƯNG: dùng 1 CEK đối xứng → làm sao GIAO CEK cho người nhận?
-```
+JWE thường dùng AEAD đối xứng như AES-GCM cho nội dung vì phù hợp với payload và có tag xác thực. Nếu dùng RSA-OAEP, RSA bọc **CEK**, không mã hóa trực tiếp payload. Kích thước dữ liệu RSA-OAEP cho phép phụ thuộc modulus và hàm băm.
 
 JWE giải bằng **hybrid encryption** — mẫu thiết kế kinh điển trong mật mã:
 
@@ -186,10 +135,7 @@ jwe -> open: IV, ciphertext, tag và protected header
 
 Tóm tắt bằng một dòng:
 
-```diagram
-JWE = (CEK ngẫu nhiên) MÃ HOÁ (payload)     ← lớp 1: content encryption, ĐỐI XỨNG, nhanh
-      + (CEK đó)     MÃ HOÁ (public key)     ← lớp 2: key wrapping/agreement, ĐỐI XỨNG/bất đối xứng
-```
+**Content encryption** dùng CEK để mã hóa nội dung. **Key management** xác định cách các bên có được CEK: bọc, thỏa thuận, hoặc dùng khóa chia sẻ trực tiếp (`dir`).
 
 > [!TIP]
 > Đây cũng là lý do JWE dùng tới 2 thuật toán (`alg` và `enc`) trong khi JWS chỉ cần 1. `alg` là **cách giao CEK**, `enc` là **cách mã hoá nội dung**. Hai cái độc lập — bạn có thể bọc CEK bằng RSA-OAEP rồi mã hoá nội dung bằng A256GCM, hoặc đổi sang ECDH-ES + A128GCM.
@@ -227,15 +173,12 @@ JWE = (CEK ngẫu nhiên) MÃ HOÁ (payload)     ← lớp 1: content encryption
 
 Bảng so sánh nhanh khi chọn `alg`:
 
-```diagram
-BÀI TOÁN                                alg KHUYẾN NGHỊ
-─────────────────────────────────       ─────────────────────────
-1 người nhận, có cặp RSA                RSA-OAEP (256)
-1 người nhận, có cặp EC                 ECDH-ES (+ A256KW nếu wrap)
-Nhiều receiver (compact không hỗ trợ)   PHẢI dùng JSON serialization
-Hai bên đã chia sẻ AES key              dir  (đơn giản nhất, token ngắn)
-Issuer/Receiver là CHÍNH MÌNH           dir  (CEK = secret cố định)
-```
+| Khóa hoặc mô hình | Ví dụ `alg` |
+| --- | --- |
+| Bên nhận có khóa RSA | `RSA-OAEP-256` nếu hai bên hỗ trợ |
+| Bên nhận có khóa EC | `ECDH-ES` hoặc biến thể key wrapping tương thích |
+| Hai bên có khóa AES dùng để bọc CEK | `A256KW` khi phù hợp policy |
+| Hai bên dùng trực tiếp CEK chia sẻ | `dir`; quản lý vòng đời khóa và nonce theo `enc` |
 
 <Callout type="info" title="dir vs A128KW — dễ nhầm nhất">
 Cả hai đều đối xứng, nhưng khác nhau ở một chỗ: với <code>dir</code>, khóa chung <b>chính là CEK</b>, nên <code>encrypted_key</code> rỗng (token ngắn hơn). Với <code>A128KW</code>, mỗi lần encrypt sinh CEK ngẫu nhiên rồi <b>wrap</b> nó bằng khóa chung — an toàn hơn vì CEK xoay từng token (forward secrecy tốt hơn nếu log lộ). <code>dir</code> hợp cho service-to-service nội bộ; <code>A*KW</code> hợp khi muốn mỗi token một CEK riêng.
@@ -247,14 +190,7 @@ Cả hai đều đối xứng, nhưng khác nhau ở một chỗ: với <code>di
 
 Đây là phần `enc` trong header — thuật toán **dùng CEK để mã hoá payload**. Gần như luôn là AEAD (Authenticated Encryption with Associated Data):
 
-```diagram
-AEAD = mã hoá (confidentiality)
-     + tag xác thực (integrity)         ← tặng kèm, không cần chữ ký riêng
-
- Associated Data = phần KHÔNG mã hoá nhưng VẪN được tag bảo vệ
-                   (trong JWE là 5-part header base64url — gọi là AAD)
-                   → đổi header cũng làm tag bét, giống đổi payload
-```
+AEAD mã hóa payload và tạo tag xác thực. Với JWE Compact, ASCII của protected header đã Base64URL là associated data: phần này đọc được nhưng bị ràng buộc vào tag.
 
 Các giá trị `enc` phổ biến (RFC 7518):
 
@@ -274,7 +210,7 @@ Các giá trị `enc` phổ biến (RFC 7518):
 
 Để hiểu máy móc, đây là luồng byte khi tạo 1 JWE (`alg: dir`, `enc: A256GCM`, CEK là khóa AES chia sẻ sẵn):
 
-```diagram
+```text
 INPUT:
    header   = { "alg":"dir", "enc":"A256GCM" }
    payload  = { "sub":"user-42", "balance":152000000 }
@@ -299,14 +235,10 @@ BƯỚC 4: ghép
 
 Lúc decrypt, ngược lại:
 
-```diagram
-1. Tách 5 phần. Đọc header → biết alg=dir, enc=A256GCM.
-2. Vì dir → CEK chính là khóa AES chung đã biết. Không cần mở encrypted_key.
-3. Tính aad = base64url(header) lại.
-4. AES-GCM-decrypt(CEK, iv, aad, ciphertext, tag)
-       → nếu tag KHÔNG khớp → throw (token bị sửa / sai key)
-       → nếu khớp → trả plaintext JSON
-```
+1. Tách năm phần; chỉ chấp nhận cặp `alg`/`enc` đã cấu hình.
+2. Với `dir`, dùng CEK chia sẻ đã cấu hình, không mở `encrypted_key`.
+3. Tính associated data từ protected header đã encode, rồi yêu cầu thư viện AEAD giải mã và xác thực tag.
+4. Chỉ dùng plaintext sau khi tag hợp lệ; kiểm claims theo policy nếu đây là JWT.
 
 ```d2 title="JWE direct encryption: hai bên đã có chung CEK"
 shape: sequence_diagram
@@ -324,48 +256,22 @@ receiver."Chỉ dùng plaintext nếu tag hợp lệ; tag sai thì từ chối"
 
 Đây là phần quan trọng nhất của doc này — và câu trả lời nhiều người không muốn nghe: **đa số hệ thống không cần JWE**. Lý do:
 
-```diagram
-SUY NGHĨ PHỔ BIẾN (sai):
-   "Mã hoá thì an toàn hơn → cứ JWE cho chắc"
-
-THỰC TẾ:
-   ① Payload JWT vốn KHÔNG NÊN chứa dữ liệu nhạy cảm.
-      → sub/role/scope là đủ để định danh + phân quyền.
-      → Số tài khoản, CCCD, balance... lấy qua API CÓ VERIFY token,
-        KHÔNG nhét vào token.
-
-   ② TLS (HTTPS) đã mã hoá đường truyền.
-      → Trên mạng, payload JWS đã bị TLS che rồi.
-      → JWE chỉ thêm giá trị khi token CÓ THỂ rời khỏi đường truyền
-        an toàn: log, localStorage, backup, browser extension, proxy cache.
-
-   ③ JWE phức tạp hơn nhiều:
-      → 2 thuật toán (alg + enc), 5 phần, key management khó hơn.
-      → Debug khó (không dán vào jwt.io xem được).
-      → Rotate key phức tạp hơn JWS.
-```
+JWE thêm bài toán phân phối khóa giải mã và giới hạn số nơi xử lý plaintext. Nếu chỉ cần chống sửa và claims không nhạy cảm, JWS cùng TLS có thể đủ; nếu không cần đưa dữ liệu vào token, bỏ nó khỏi token trước khi cân nhắc JWE.
 
 **Dùng JWE khi** (điều kiện thực sự):
 
-```diagram
-☑ Payload token THẬT chứa thông tin nhạy cảm mà bạn không tránh được
-   (yêu cầu nghiệp vụ bắt buộc, ví dụ: claim chứa mã giao dịch,
-    B2B truyền dữ liệu dạng signed-and-encrypted envelope).
+- Payload token THẬT chứa thông tin nhạy cảm mà bạn không tránh được (yêu cầu nghiệp vụ bắt buộc, ví dụ: claim chứa mã giao dịch, B2B truyền dữ liệu dạng signed-and-encrypted envelope).
 
-☑ Token có thể bị đọc ở nơi KHÔNG DO BẠN KIỂM SOÁT
-   (lưu ở client-side store, đi qua nhiều hop, partner log token).
+- Token có thể bị đọc ở nơi KHÔNG DO BẠN KIỂM SOÁT (lưu ở client-side store, đi qua nhiều hop, partner log token).
 
-☑ Bạn chấp nhận đánh đổi: debug khó hơn, thư viện ít hơn, sai sót dễ hơn.
-```
+- Bạn chấp nhận đánh đổi: debug khó hơn, thư viện ít hơn, sai sót dễ hơn.
 
 **KHÔNG dùng JWE khi**:
 
-```diagram
-✘ Chỉ để "cho an toàn hơn"              → JWS đủ, JWE là overkill
-✘ Muốn giấu role/sub/aud/scopes        → những cái đó VỐN DỰNG để verify, đọc được là ĐÚNG
-✘ Thay TLS                              → TLS làm tốt hơn, JWE không thay được
-✘ Payload chứa PII mà BỎ ĐƯỢC           → bỏ ra, lấy qua API, đỡ toàn bộ phức tạp
-```
+- Chỉ để "cho an toàn hơn"              → JWS đủ, JWE là overkill
+- Muốn giấu role/sub/aud/scopes        → những cái đó VỐN DỰNG để verify, đọc được là ĐÚNG
+- Thay TLS                              → TLS làm tốt hơn, JWE không thay được
+- Payload chứa PII mà BỎ ĐƯỢC           → bỏ ra, lấy qua API, đỡ toàn bộ phức tạp
 
 > [!IMPORTANT]
 > Quy tắc ngón cái: **nếu bạn còn đang phân vân có nên dùng JWE không, thì không nên.** JWE là công cụ chuyên dụng cho bài toán hẹp — che giấu payload token khi không thể tránh khỏi việc token bị lộ ra ngoài đường truyền an toàn. Mặc định hãy chọn JWS, và chỉ chuyển sang JWE khi có lý do cụ thể (xem [Anti-patterns](#11-anti-patterns-cần-tránh)).
@@ -453,36 +359,9 @@ Giống như verify JWS phải <b>allowlist <code>alg</code></b> để tránh [A
 
 ## 12. Tóm tắt — Cheat sheet
 
-```diagram
-┌──────────────── JWE — MỘT KHUNG ────────────────────────────────────────┐
-│                                                                         │
-│  MỤC ĐÍCH: CHE GIẤU nội dung payload (confidentiality) + chống sửa      │
-│            (integrity, qua AEAD tag). KHÔNG thay chữ ký — giải bài toán │
-│            KHÁC.                                                        │
-│                                                                         │
-│  CẤU TRÚC 5 PHẦN:  header . encrypted_key . iv . ciphertext . tag       │
-│     • header        → JSON { alg, enc } base64url                        │
-│     • encrypted_key → CEK đã bọc (RỖNG nếu alg=dir)                      │
-│     • iv            → 12 byte ngẫu nhiên cho GCM (công khai)             │
-│     • ciphertext    → payload ĐÃ MÃ HOÁ (không đọc được)                 │
-│     • tag           → authentication tag AEAD (công khai)                │
-│                                                                         │
-│  HAI LỚP (hybrid encryption):                                           │
-│     lớp 1 (enc):  AES-GCM(CEK) mã hoá nội dung — ĐỐI XỨNG, nhanh, AEAD  │
-│     lớp 2 (alg):  bọc/giao CEK cho người nhận                           │
-│                                                                         │
-│  CHỌN alg:                                                              │
-│     • RSA-OAEP   → 1 receiver có cặp RSA                                 │
-│     • ECDH-ES    → EC, CEK không đi trên đường truyền                    │
-│     • A128/256KW → hai bên chia sẻ AES key, mỗi token 1 CEK              │
-│     • dir         → CEK chính là khóa chung, encrypted_key rỗng (ngắn)   │
-│                                                                         │
-│  CHỌN enc:  A256GCM (mặc định cho mọi code mới)                         │
-│                                                                         │
-│  KHI NÀO DÙNG: rất hiếm — chỉ khi payload THẬT nhạy cảm VÀ có thể bị     │
-│                đọc ngoài đường truyền an toàn. Mặc định → JWS.           │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+- **Cấu trúc:** năm phần; `alg` quản lý khóa, `enc` bảo vệ nội dung.
+- **Quyết định:** chỉ dùng khi có yêu cầu bảo mật plaintext ngoài lớp TLS.
+- **Xác minh:** dùng thư viện JOSE với allowlist; không tin plaintext trước khi kiểm tag và policy.
 
 ```
 5 ĐIỂM GHIM:

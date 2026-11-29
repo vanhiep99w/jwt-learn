@@ -150,16 +150,9 @@ async function authenticate(req, res, next) {
 | `clockTolerance` | Tránh false-negative do lệch giờ | 401 chập chờn giữa các máy |
 | `maxTokenAge` | Chặn token quá cũ dù `exp` còn | Giảm cửa sổ lạm dụng token bị rò |
 
-```diagram
-THỨ TỰ KIỂM (jose tự lo, nhưng nên hiểu):
-  1) parse 3 phần  → sai cấu trúc → reject
-  2) đọc header.alg, ÉP nằm trong allowlist (KHÔNG tin giá trị này để chọn cách verify
-     ngoài allowlist) → ngoài allowlist → reject
-  3) chọn key theo kid (JWKS) → không có key → reject
-  4) verify chữ ký bằng key đó → sai → reject
-  5) kiểm iss, aud, exp, nbf, requiredClaims → bất kỳ cái nào fail → reject
-  → qua hết → payload tin được
-```
+- Parse ba phần JWS và đối chiếu `alg` với cấu hình.
+- Chọn khóa phù hợp từ nguồn tin cậy, rồi verify chữ ký trên bytes nhận được.
+- Kiểm các claims bắt buộc và thời hạn; chỉ sau đó mới xây `req.user` và chạy guard phân quyền.
 
 <Callout type="error" title="Sai lầm chí mạng: tin alg trong header">
 Tuyệt đối <b>không</b> lấy thuật toán từ <code>header.alg</code> của chính token để rồi verify theo đó. Kẻ tấn công sẽ đặt <code>alg:none</code> hoặc đổi RS256→HS256 (dùng public key làm "secret" HMAC) để bỏ qua/giả chữ ký. Luôn truyền <code>algorithms</code> allowlist cứng từ phía server. Xem <a href="/security/algorithm-confusion/">Algorithm Confusion</a>.
@@ -185,18 +178,7 @@ const JWKS = createRemoteJWKSet(
 );
 ```
 
-```diagram
-Request có kid=key-2025  ─▶  JWKS cache có key-2025?
-                                  │ có → dùng ngay (0 gọi mạng)
-                                  │ không → refetch JWKS (1 lần, có cooldown)
-                                          │ thấy → dùng
-                                          │ vẫn không → verify fail → 401
-
-Khi IdP xoay khóa (thêm key-2026 cạnh key-2025):
-   cửa sổ overlap: JWKS công bố CẢ HAI một thời gian
-   → token cũ (key-2025) vẫn verify được tới khi hết hạn hết
-   → token mới (key-2026) verify được ngay khi gateway refetch
-```
+Khi `kid` không có trong cache còn hiệu lực, verifier có thể thử làm mới JWKS theo cooldown. Nếu issuer xoay khóa, giữ public key cũ đủ lâu để token cũ vẫn xác minh được; công bố khóa mới trước khi dùng để ký.
 
 | Vấn đề | Triệu chứng | Khắc phục |
 |--------|-------------|-----------|
@@ -259,14 +241,11 @@ Khi thiếu token, trả Bearer challenge, không gắn `invalid_token` vì chư
 
 Sau khi `authenticate` gắn `req.user`, dùng guard nhỏ kiểm quyền cho từng route. Có ba mô hình phổ biến, thường kết hợp:
 
-```diagram
-SCOPE (OAuth)      → quyền dạng "động từ:tài nguyên": orders:read, orders:write
-                     hợp với API; client xin scope nào, token mang scope đó
-RBAC (role-based)  → gán quyền theo vai trò: admin, editor, viewer
-                     đơn giản, dễ hiểu; kém linh hoạt khi nhiều ngoại lệ
-ABAC (attribute)   → quyết định theo thuộc tính: "owner mới sửa được resource của mình",
-                     "chỉ trong giờ làm việc", "cùng tenant" → linh hoạt nhất, phức tạp nhất
-```
+| Mô hình | Quyết định dựa trên | Ví dụ |
+| --- | --- | --- |
+| Scope | Quyền được cấp cho access token | `orders:read` |
+| RBAC | Vai trò gắn với chủ thể | `editor` có thể sửa nội dung, không tự động có quyền quản trị |
+| ABAC | Thuộc tính của danh tính, tài nguyên và ngữ cảnh | Chủ sở hữu đơn hàng mới được phép sửa |
 
 ```javascript
 // Guard: yêu cầu có đủ scope (OAuth scope)
@@ -367,13 +346,10 @@ async function checkNotRevoked(req, res, next) {
 }
 ```
 
-```diagram
-HAI KIỂU THU HỒI:
-  denylist theo jti        → thu hồi MỘT token cụ thể (vd phát hiện rò)
-  tokensValidAfter theo sub→ thu hồi MỌI token của user (đăng xuất mọi nơi, đổi mật khẩu)
-ĐÁNH ĐỔI: thêm kiểm tra = thêm tra cứu (Redis) mỗi request → chỉ áp cho route nhạy cảm,
-          hoặc giữ access TTL ngắn để revocation "tự nhiên" qua hết hạn.
-```
+| Cơ chế | Phạm vi thu hồi |
+| --- | --- |
+| Denylist theo `jti` | Một token cụ thể |
+| `tokensValidAfter` hoặc token version theo chủ thể | Các token của chủ thể có thời điểm hoặc version không còn được chấp nhận |
 
 > [!NOTE]
 > Kiểm revocation phá tính stateless và thêm độ trễ — nên cân nhắc: access token TTL ngắn (vài phút) khiến cửa sổ lạm dụng nhỏ, nhiều hệ chấp nhận "thu hồi mềm" bằng TTL ngắn thay vì denylist mỗi request. Chỉ kiểm denylist cho hành động nhạy cảm (chuyển tiền, đổi cấu hình). Chi tiết: [Revocation & Logout](/lifecycle/revocation-and-logout/).
@@ -513,13 +489,7 @@ export class ScopesGuard implements CanActivate {
 
 ### 11.1 Clock skew giữa auth server và API
 
-```diagram
-Auth server cấp token: iat=10:00:00, exp=10:05:00
-API server đồng hồ NHANH 90s: now=10:06:30 khi nhận token vừa cấp 30s trước
-  → now > exp → 401 "token expired" dù token mới tinh
-Khắc phục: clockTolerance 30–60s + đồng bộ NTP mọi máy. Đừng đặt tolerance quá lớn (vài phút)
-           vì nó nới rộng cửa sổ dùng token hết hạn.
-```
+Giả sử issuer cấp token lúc 10:00:00, `exp` là 10:05:00. Khi thời gian thực đến 10:04:00, verifier chạy nhanh 90 giây sẽ nhìn thấy 10:05:30 và từ chối token. Đồng bộ đồng hồ; chỉ thêm leeway nhỏ theo sai lệch dự kiến.
 
 ### 11.2 `aud` là chuỗi vs mảng
 
@@ -583,32 +553,34 @@ Vì nó giúp kẻ tấn công dò (vd "wrong audience" tiết lộ token đúng
 
 ## 14. Checklist backend API auth
 
-```diagram
-XÁC THỰC (authenticate):
-□ Đọc Bearer đúng (tách scheme; đúng 2 phần; không đọc từ URL)
-□ jwtVerify với algorithms allowlist (KHÔNG tin header.alg)
-□ Kiểm issuer + audience + exp + nbf (+ requiredClaims)
-□ clockTolerance hợp lý (vd 30s) + đồng bộ NTP
-□ JWKS cache + refetch theo kid (RS256) / secret từ manager (HS256)
-□ Gắn req.user từ claim ĐÃ verify
+**XÁC THỰC (authenticate)**
 
-PHÂN QUYỀN (authorize):
-□ Guard scope/role/ownership riêng, sau authenticate
-□ Quyền lấy từ req.user (claim verify), KHÔNG từ input client
-□ 401 = không biết bạn; 403 = biết nhưng không đủ quyền
-□ Không nhồi quá nhiều quyền chi tiết vào token
+- [ ] Đọc Bearer đúng (tách scheme; đúng 2 phần; không đọc từ URL)
+- [ ] jwtVerify với algorithms allowlist (KHÔNG tin header.alg)
+- [ ] Kiểm issuer + audience + exp + nbf (+ requiredClaims)
+- [ ] clockTolerance hợp lý (vd 30s) + đồng bộ NTP
+- [ ] JWKS cache + refetch theo kid (RS256) / secret từ manager (HS256)
+- [ ] Gắn req.user từ claim ĐÃ verify
 
-LỖI & QUAN SÁT:
-□ Thông điệp lỗi chung; log err.code + kid nội bộ (không log token)
-□ Phân biệt lỗi token (401/403) vs lỗi hạ tầng khóa (503)
-□ Kèm WWW-Authenticate cho 401
-□ Metric verify_failures_total{reason} để theo dõi
+**PHÂN QUYỀN (authorize)**
 
-NÂNG CAO:
-□ Revocation (denylist jti / tokensValidAfter) cho route nhạy cảm
-□ Rate limit theo sub (sau verify)
-□ aud riêng từng service để phân tách tin cậy
-```
+- [ ] Guard scope/role/ownership riêng, sau authenticate
+- [ ] Quyền lấy từ req.user (claim verify), KHÔNG từ input client
+- [ ] 401 = không biết bạn; 403 = biết nhưng không đủ quyền
+- [ ] Không nhồi quá nhiều quyền chi tiết vào token
+
+**LỖI & QUAN SÁT**
+
+- [ ] Thông điệp lỗi chung; log err.code + kid nội bộ (không log token)
+- [ ] Phân biệt lỗi token (401/403) vs lỗi hạ tầng khóa (503)
+- [ ] Kèm WWW-Authenticate cho 401
+- [ ] Metric verify_failures_total\{reason\} để theo dõi
+
+**NÂNG CAO**
+
+- [ ] Revocation (denylist jti / tokensValidAfter) cho route nhạy cảm
+- [ ] Rate limit theo sub (sau verify)
+- [ ] aud riêng từng service để phân tách tin cậy
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Đọc Bearer → verify đủ (allowlist + iss/aud/exp/nbf) → gắn user → guard scope/role/ownership.</b> Authenticate trả 401, authorize trả 403, lỗi hạ tầng trả 503, và quyền hạn luôn đến từ claim đã verify chứ không từ input client.

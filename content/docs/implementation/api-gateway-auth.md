@@ -82,12 +82,7 @@ Gateway gánh bốn việc: **strip** header giả mạo, **verify** token, **ti
 | Tập trung quan sát | Log/metric xác thực một chỗ; dễ phát hiện tấn công |
 | Quản khóa một nơi | JWKS cache + xoay khóa cấu hình tại gateway |
 
-```diagram
-KHÔNG có gateway verify:                 CÓ gateway verify:
-  rác + tấn công + token sai               gateway lọc → service chỉ thấy traffic SẠCH
-  đập thẳng vào MỖI service                + service đỡ phải nhúng logic verify phức tạp
-  → mỗi service tự chống, dễ lệch          → cấu hình verify nhất quán một nơi
-```
+Gateway có thể chặn token không hợp lệ và áp giới hạn ở biên, nhưng service vẫn phải xác minh identity context và kiểm quyền ở tài nguyên. Không biến việc “đã qua gateway” thành bằng chứng cấp quyền.
 
 > [!NOTE]
 > Verify ở gateway **không** có nghĩa service phía sau khỏi verify (xem [mục 7](#7-gateway-verify-nhưng-service-vẫn-nên-verify)). Nó là *lớp đầu tiên* lọc rác và chuẩn hóa, không phải lớp *duy nhất*. Với hệ nhạy cảm, kết hợp gateway verify + service verify (zero-trust) — xem [Microservices Auth](/implementation/microservices-auth/).
@@ -98,16 +93,9 @@ KHÔNG có gateway verify:                 CÓ gateway verify:
 
 ### 4.1 Strip trước, tiêm sau
 
-```diagram
-THỨ TỰ BẮT BUỘC (không được đảo):
-  ┌─────────────────────────────────────────────────────────────────┐
-  │ B1. STRIP: xóa MỌI header danh tính client có thể gửi            │
-  │      X-User-Id, X-User-Role, X-User-Scope, X-Auth-*, X-Tenant-*  │
-  │ B2. VERIFY: kiểm token (alg allowlist + iss + aud + exp + nbf)    │
-  │ B3. INJECT: tiêm lại các header trên TỪ CLAIM đã verify          │
-  └─────────────────────────────────────────────────────────────────┘
-  → service phía sau chỉ bao giờ thấy header do GATEWAY tiêm, không bao giờ của client
-```
+- **Strip:** xóa các header danh tính do bên gọi gửi trước khi tạo context nội bộ.
+- **Verify:** xác minh token từ nguồn khóa và policy đã cấu hình.
+- **Inject:** chỉ truyền claims đã xác minh qua một kênh có xác thực nguồn, hoặc chuyển token đúng audience để service tự kiểm.
 
 ```text
 # Pseudo-config (ý tưởng chung mọi gateway)
@@ -128,18 +116,7 @@ request_in:
 
 ### 4.2 Vì sao thứ tự này sống còn
 
-```diagram
-NẾU TIÊM TRƯỚC KHI STRIP (hoặc QUÊN strip):
-  client gửi X-User-Role: admin
-  gateway tiêm X-User-Role: user (từ claim)
-  → tồn tại HAI header cùng tên → service đọc cái nào? (tùy framework: cái đầu/cái cuối)
-  → có thể đọc trúng "admin" của client → LEO QUYỀN
-
-NẾU STRIP TRƯỚC RỒI TIÊM:
-  client gửi X-User-Role: admin → bị XÓA sạch
-  gateway tiêm X-User-Role: user (từ claim đã verify) → chỉ còn 1 header đúng
-  → service luôn đọc đúng giá trị từ token
-```
+Loại bỏ mọi giá trị client gửi cho tên header nội bộ, kể cả trùng tên hoặc khác cách viết hoa. Service cần kiểm nguồn context và chỉ chấp nhận định dạng nội bộ đã thỏa thuận.
 
 <Callout type="error" title="Lỗi chí mạng: tiêm header mà không strip">
 Nếu gateway tiêm <code>X-User-Id</code>/<code>X-User-Role</code> từ claim nhưng <b>không xóa</b> header cùng tên client gửi, kẻ tấn công chỉ việc tự đặt <code>X-User-Role: admin</code>. Tùy cách service đọc header trùng tên, giá trị giả của client có thể "thắng". Luôn <b>strip trước, verify, rồi mới tiêm</b>. Xem <a href="/security/common-vulnerabilities/">Common Vulnerabilities</a>.
@@ -154,16 +131,7 @@ Nếu gateway tiêm <code>X-User-Id</code>/<code>X-User-Role</code> từ claim n
 
 Gateway verify RS256/ES256 cần public key từ JWKS endpoint của IdP. Vì gateway xử lý *mọi* request, cache JWKS là bắt buộc, và phải refetch đúng khi IdP xoay khóa.
 
-```diagram
-Request kid=key-2025 ──▶ JWKS cache có key-2025?
-                            │ có → verify ngay (0 gọi mạng)
-                            │ không → refetch JWKS (có cooldown) → verify
-Xoay khóa (overlap window):
-   IdP công bố key-2026 cạnh key-2025 TRƯỚC khi ký bằng key-2026
-   → gateway refetch thấy cả hai → token cũ & mới đều verify được suốt cửa sổ chuyển
-Nếu KHÔNG overlap / cache cứng:
-   IdP đổi sang key-2026 ngay → gateway còn cache key-2025 → token mới 401 HÀNG LOẠT
-```
+Gateway dùng khóa còn hiệu lực trong cache. Nếu gặp `kid` lạ, chỉ làm mới từ JWKS đã cấu hình, có cooldown và timeout. Xem [JWK và JWKS](/cryptography/jwk-and-jwks/) để phân biệt cache miss với lỗi hạ tầng.
 
 | Cấu hình | Khuyến nghị | Vì sao |
 |----------|-------------|--------|
@@ -182,13 +150,11 @@ Nếu KHÔNG overlap / cache cứng:
 
 Gateway là nơi lý tưởng để rate limit — và sau khi verify, bạn có `sub` để giới hạn *theo người dùng* thay vì chỉ theo IP.
 
-```diagram
-RATE LIMIT THEO IP            RATE LIMIT THEO SUBJECT (sau verify)
-─────────────────            ───────────────────────────────────
-một NAT/proxy = nhiều user   mỗi user một hạn mức riêng (sub)
-dễ chặn nhầm cả văn phòng    công bằng + chống lạm dụng theo tài khoản
-attacker đổi IP né dễ        gắn với danh tính đã verify, khó né hơn
-```
+| Khóa rate limit | Nên áp dụng khi | Hạn chế |
+| --- | --- | --- |
+| IP | Chưa có danh tính xác minh, chẳng hạn endpoint đăng nhập | NAT có thể gom nhiều người vào cùng một IP |
+| Issuer + subject | Sau khi verify; cần quota theo danh tính | Chỉ dùng `sub` riêng nếu hệ thống đảm bảo không đụng giữa issuer |
+| Tenant hoặc client ID | Cần quota ở cấp tenant hay ứng dụng | Xác minh claim và ràng buộc với request trước |
 
 ```text
 # Pseudo: rate limit theo sub đã verify
@@ -210,15 +176,10 @@ before jwt_verify:
 
 ## 7. Gateway verify nhưng service vẫn nên verify
 
-```diagram
-CHỈ GATEWAY VERIFY (edge-only)        GATEWAY + SERVICE VERIFY (zero-trust)
-─────────────────────────────        ─────────────────────────────────────
-service tin header gateway tiêm        service verify lại token / kiểm aud của nó
-RỦI RO: ai vào được mạng nội bộ        một service thủng không lan ngang được
-  (SSRF/RCE/pod bị chiếm) →            (token aud hẹp, mỗi service tự kiểm)
-  giả header → leo quyền
-phù hợp: hệ nhỏ, mạng thật kín         phù hợp: hệ lớn, dữ liệu nhạy cảm
-```
+| Mô hình | Gateway | Service |
+| --- | --- | --- |
+| Biên xác thực | Verify token và thiết lập context có nguồn xác thực | Không tin header đến từ client; vẫn phải kiểm quyền tài nguyên |
+| Phòng thủ nhiều lớp | Verify và áp policy ở biên | Xác thực caller/context hoặc verify token dành cho service; kiểm policy nghiệp vụ |
 
 | Điều kiện để "tin gateway" tạm chấp nhận được | |
 |---|---|
@@ -324,12 +285,10 @@ http_filters:
 
 ### 8.4 AWS API Gateway
 
-```diagram
-AWS API Gateway — hai kiểu authorizer:
-  JWT authorizer (HTTP API)     → khai báo issuer + audience; API GW tự verify qua JWKS của IdP
-  Lambda authorizer (REST/HTTP) → Lambda tự verify token, trả IAM policy + context
-        context → tiêm vào request tới backend (an toàn, không từ client)
-```
+| AWS API Gateway | Authorizer | Ghi chú |
+| --- | --- | --- |
+| HTTP API | JWT authorizer | Cấu hình issuer/audience; kiểm scope theo route nếu cần |
+| REST API | Lambda authorizer (hoặc Cognito user pools authorizer phù hợp) | Tự triển khai policy nếu dùng Lambda; kiểm cách cache kết quả theo request và route |
 
 ```javascript
 // AWS Lambda authorizer (TOKEN type) — verify rồi trả context an toàn
@@ -427,28 +386,30 @@ Token hỏng/hết hạn/sai chữ ký → 401 (xác thực thất bại). Token
 
 ## 12. Checklist API gateway auth
 
-```diagram
-TIÊM HEADER AN TOÀN:
-□ STRIP mọi header danh tính client (X-User-*, X-Auth-*, X-Tenant-*) TRƯỚC
-□ VERIFY token (algorithms allowlist + iss + aud + exp + nbf)
-□ TIÊM header từ claim ĐÃ verify (dùng tiền tố thống nhất, strip theo pattern)
-□ Bỏ qua verify cho OPTIONS (CORS preflight)
+**TIÊM HEADER AN TOÀN**
 
-KHÓA & HIỆU NĂNG:
-□ Cache JWKS (TTL 5–10 phút) + refetch theo kid lạ (cooldown)
-□ Timeout gọi JWKS; fallback cache còn hạn khi IdP lỗi
-□ IdP overlap khóa cũ/mới khi xoay
+- [ ] STRIP mọi header danh tính client (X-User-*, X-Auth-*, X-Tenant-*) TRƯỚC
+- [ ] VERIFY token (algorithms allowlist + iss + aud + exp + nbf)
+- [ ] TIÊM header từ claim ĐÃ verify (dùng tiền tố thống nhất, strip theo pattern)
+- [ ] Bỏ qua verify cho OPTIONS (CORS preflight)
 
-RATE LIMIT & QUAN SÁT:
-□ Rate limit theo IP cho traffic chưa verify (bảo vệ /login, /token)
-□ Rate limit theo sub cho traffic đã verify; trả 429 + Retry-After
-□ Log/metric xác thực tập trung; thông điệp lỗi chung (401), log nội bộ
+**KHÓA & HIỆU NĂNG**
 
-PHÒNG THỦ CHIỀU SÂU:
-□ Service chỉ nhận traffic qua gateway (network policy) + mTLS
-□ Service vẫn tự verify token (zero-trust) cho hệ nhạy cảm
-□ aud của token nhắm đúng service đích (hoặc token-exchange)
-```
+- [ ] Cache JWKS (TTL 5–10 phút) + refetch theo kid lạ (cooldown)
+- [ ] Timeout gọi JWKS; fallback cache còn hạn khi IdP lỗi
+- [ ] IdP overlap khóa cũ/mới khi xoay
+
+**RATE LIMIT & QUAN SÁT**
+
+- [ ] Rate limit theo IP cho traffic chưa verify (bảo vệ /login, /token)
+- [ ] Rate limit theo sub cho traffic đã verify; trả 429 + Retry-After
+- [ ] Log/metric xác thực tập trung; thông điệp lỗi chung (401), log nội bộ
+
+**PHÒNG THỦ CHIỀU SÂU**
+
+- [ ] Service chỉ nhận traffic qua gateway (network policy) + mTLS
+- [ ] Service vẫn tự verify token (zero-trust) cho hệ nhạy cảm
+- [ ] aud của token nhắm đúng service đích (hoặc token-exchange)
 
 <Callout type="success" title="Một câu để nhớ">
 <b>Strip header client → verify token → tiêm header từ claim đã verify → rate limit theo sub.</b> Gateway là biên lọc rác và chuẩn hóa, nhưng không thay thế việc mỗi service tự verify (zero-trust) cho hệ nhạy cảm — và tuyệt đối phải strip header danh tính client trước khi tiêm.

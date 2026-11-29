@@ -28,11 +28,11 @@ description: "Mổ xẻ cách xoay khóa ký JWT không downtime — nguyên lý
 
 Đội security yêu cầu xoay khóa ký JWT định kỳ. Một kỹ sư làm "đúng tinh thần": tạo cặp khóa RSA mới, thay private key ở auth server, thay public key ở JWKS — tất cả trong một lần deploy, **xóa hẳn khóa cũ**.
 
-```diagram
-23:00  deploy: private key cũ → MỚI,  JWKS: [khóa cũ] → [khóa MỚI]   (xóa cũ)
-23:01  mọi token đang lưu hành (ký bằng khóa CŨ) → verify bằng JWKS chỉ-có-khóa-mới
-        → chữ ký không khớp → 401 TẤT CẢ
-```
+| Mốc minh họa | Điều gì xảy ra? |
+| --- | --- |
+| 23:00 | Issuer đổi khóa ký và đồng thời xóa khóa cũ khỏi JWKS. |
+| 23:01 | Token cũ chưa hết hạn vẫn cần khóa A. Verifier không còn A thì từ chối các token đó. |
+| Khi cache hết hạn | Số verifier không còn A có thể tăng dần, tùy cache và tải. |
 
 Hàng triệu access token đang còn hạn (ký bằng khóa cũ) bỗng không verify được, vì JWKS không còn khóa cũ để đối chiếu. Toàn bộ người dùng bị đăng xuất cưỡng bức lúc nửa đêm. Refresh cũng fail vì refresh flow cũng verify. Một sự cố sản xuất kinh điển — và hoàn toàn tránh được.
 
@@ -43,13 +43,10 @@ Hàng triệu access token đang còn hạn (ký bằng khóa cũ) bỗng không
 
 ## 2. Vì sao phải xoay khóa
 
-```diagram
-• Giảm "blast radius": khóa dùng càng lâu, lộ ra thì càng nhiều token bị ảnh hưởng
-• Tuân thủ: nhiều chuẩn (PCI-DSS, nội bộ) yêu cầu xoay khóa định kỳ
-• Mật mã: hạn chế lượng dữ liệu ký bằng một khóa
-• Quy trình sẵn sàng: rotate định kỳ = "diễn tập" để khi PHẢI rotate khẩn (lộ khóa)
-  thì đội đã quen tay, không loay hoay giữa khủng hoảng
-```
+- Giảm "blast radius": khóa dùng càng lâu, lộ ra thì càng nhiều token bị ảnh hưởng
+- Tuân thủ: nhiều chuẩn (PCI-DSS, nội bộ) yêu cầu xoay khóa định kỳ
+- Mật mã: hạn chế lượng dữ liệu ký bằng một khóa
+- Quy trình sẵn sàng: rotate định kỳ = "diễn tập" để khi PHẢI rotate khẩn (lộ khóa) thì đội đã quen tay, không loay hoay giữa khủng hoảng
 
 > [!NOTE]
 > Lý do cuối quan trọng hơn vẻ ngoài: nếu chưa bao giờ rotate êm khi *bình thường*, thì lúc khóa bị lộ — đúng lúc áp lực cao nhất — sẽ là lần đầu thử, và rất dễ gây ra chính sự cố ở §1.
@@ -60,33 +57,16 @@ Hàng triệu access token đang còn hạn (ký bằng khóa cũ) bỗng không
 
 Mấu chốt: **vai trò "ký" và "verify" của một khóa kết thúc ở hai thời điểm khác nhau.**
 
-```diagram
-Một khóa ngừng KÝ   →  ngay khi khóa mới lên thay
-Một khóa ngừng VERIFY → chỉ khi token CUỐI CÙNG nó từng ký đã hết hạn
+Khi đổi khóa ký, khóa cũ ngừng **ký** trước khi ngừng **verify**. Giữ public key cũ trong JWKS đến khi mọi token hợp lệ do nó ký đã hết hạn, tính cả leeway.
 
-   → giữa hai mốc đó là OVERLAP WINDOW: khóa cũ "nghỉ ký" nhưng "vẫn verify"
-```
+| Giai đoạn | Khóa A (cũ) | Khóa B (mới) |
+| --- | --- | --- |
+| Trước cutover | Ký và verify | Công bố public key trước, chưa ký |
+| Overlap | Chỉ verify token đã cấp | Ký token mới và verify |
+| Sau overlap | Gỡ public key sau expiry và leeway | Tiếp tục ký và verify |
 
-```diagram
-Trục thời gian (ví dụ access token sống 15 phút):
-
-  Khóa A:  ████████████ KÝ ████████████┐
-                                       └──── vẫn VERIFY (≥15') ────┐ xóa
-                                                                    
-  Khóa B:                  ┌──── publish vào JWKS trước ────┐
-                           └──────────── KÝ ────────────────────────▶
-
-  JWKS:    [A]            [A, B]                    [A, B]        [B]
-                          ▲ B vào trước khi ký      ▲ A ở lại     ▲ A out
-```
-
-```diagram
-Hai bất biến phải giữ:
-   (1) Khóa MỚI phải có mặt trong JWKS TRƯỚC khi bắt đầu ký bằng nó
-       → nếu không, token mới ký mà verifier chưa có khóa → 401
-   (2) Khóa CŨ phải ở lại JWKS cho tới khi token cuối nó ký HẾT HẠN
-       → nếu rút sớm, token cũ còn hạn → 401 (đúng sự cố §1)
-```
+- Công bố public key mới và xác nhận verifier có thể lấy nó trước khi dùng khóa mới để ký.
+- Chỉ gỡ public key cũ sau khi hết cửa sổ chấp nhận token cũ, trừ trường hợp ứng phó khi khóa bị lộ.
 
 ---
 
@@ -119,41 +99,21 @@ retiring -> retired: Token cũ đã hết hạn, kể cả leeway
 
 Lý thuyết overlap dễ trôi tuột nếu không gắn số. Đặt tham số thật:
 
-```diagram
-Tham số ví dụ:
-   access token TTL        = 15 phút
-   JWKS cache TTL (verifier) = 10 phút
-   margin (clock skew + thao tác) = 5 phút
-   → overlap cần = 15 + 5 = 20 phút
-```
+Ví dụ giả định: access token sống **15 phút**, verifier cache JWKS **10 phút**, cộng **5 phút** đệm cho leeway và thao tác. Chờ verifier thấy B trước khi đổi khóa ký; sau cutover, giữ A thêm 20 phút trong ví dụ này.
 
-```diagram
-ĐỒNG HỒ        HÀNH ĐỘNG                                    JWKS              KÝ BẰNG
-──────────     ─────────────────────────────────────────   ───────────────   ───────
-10:00  T0      Sinh khóa B, publish public B vào JWKS        [A act, B pend]   A
-               (B = Pending: verifier CÓ THỂ verify, CHƯA ký)
+| Thời gian minh họa | Hành động | JWKS | Khóa ký |
+| --- | --- | --- | --- |
+| 10:00 | Công bố public key B (Pending) | A + B | A |
+| 10:00–10:10 | Chờ và kiểm tra verifier thấy B | A + B | A |
+| 10:10 | Ký bằng B; A chuyển Retiring | A + B | B |
+| 10:10–10:30 | Giữ A để verify token cũ; token cuối của A hết hạn khoảng 10:25 | A + B | B |
+| 10:30 | Gỡ A nếu đã qua thời hạn chấp nhận token của A | B | B |
 
-10:00–10:10    Chờ lan truyền ≥ cache TTL (10')              [A act, B pend]   A
-               (mọi verifier refetch và thấy B)
+**Vì sao KHÔNG có 401 ở bất kỳ mốc nào**
 
-10:10  T+10    PROMOTE: B → Active, A → Retiring             [A retr, B act]   B
-               token mới từ giờ ký bằng B (kid=B)
-               token A ký CUỐI ngay trước 10:10 → hết hạn ~10:25
-
-10:10–10:30    OVERLAP (20'): A vẫn trong JWKS để verify     [A retr, B act]   B
-               nốt token A đã ký (token A cuối hết hạn 10:25;
-               +margin 5' = 10:30 cho chắc)
-
-10:30  T+30    RETIRE: gỡ A khỏi JWKS, hủy private key A      [B act]           B
-               (không còn token A hợp lệ nào → an toàn gỡ)
-```
-
-```diagram
-Vì sao KHÔNG có 401 ở bất kỳ mốc nào:
-   • Token ký bằng A (trước 10:10): A còn trong JWKS suốt tới 10:30 → verify OK
-   • Token ký bằng B (sau 10:10):   B đã ở trong JWKS từ 10:00 → mọi verifier thấy → OK
-   • 10:30 gỡ A: token A cuối đã hết hạn lúc 10:25 → không ai còn dùng A → OK
-```
+- Token ký bằng A (trước 10:10): A còn trong JWKS suốt tới 10:30 → verify OK
+- Token ký bằng B (sau 10:10):   B đã ở trong JWKS từ 10:00 → mọi verifier thấy → OK
+- 10:30 gỡ A: token A cuối đã hết hạn lúc 10:25 → không ai còn dùng A → OK
 
 > [!TIP]
 > Nếu verifier hỗ trợ "refetch khi gặp `kid` lạ" (xem [JWK & JWKS §8](/cryptography/jwk-and-jwks/)), bước chờ 10' ở Pending có thể an toàn hơn (khóa mới được kéo về ngay khi token đầu tiên ký bằng B xuất hiện). Nhưng vẫn nên giữ Pending để không phụ thuộc hoàn toàn vào refetch.
@@ -162,36 +122,20 @@ Vì sao KHÔNG có 401 ở bất kỳ mốc nào:
 
 ## 6. Quy trình rotate định kỳ — từng bước & rollback
 
-```diagram
-Bước 1  [Pending]  Sinh cặp khóa mới B (kid_B). Đẩy public key B vào JWKS.
-                   JWKS = [A(active), B(pending)].  KHÔNG ký bằng B vội.
+1. Sinh B, công bố public key B và giữ A trong JWKS.
+2. Xác nhận verifier ở các vùng đã lấy được B.
+3. Chuyển issuer sang ký bằng B, đánh dấu A là chỉ dùng để verify.
+4. Giữ public key A đến khi token cuối do A ký đã hết cửa sổ chấp nhận.
+5. Gỡ A khỏi JWKS và xử lý vật liệu khóa theo chính sách.
 
-Bước 2  [Chờ lan]  Đợi ≥ TTL cache JWKS (và CDN, multi-region — xem §8).
+**Bất biến kiểm tra ở mỗi bước (gate — không qua thì DỪNG)**
 
-Bước 3  [Active]   Đổi con trỏ "khóa ký hiện hành" A → B.
-                   Token mới ký bằng B. A chuyển [Retiring]: vẫn trong JWKS để verify.
-
-Bước 4  [Overlap]  Giữ A trong JWKS thêm ≥ overlap (max token life + margin).
-
-Bước 5  [Retired]  Gỡ A khỏi JWKS. Hủy private key A an toàn.
-                   JWKS = [B(active)].  Hoàn tất.
-```
-
-```diagram
-Bất biến kiểm tra ở mỗi bước (gate — không qua thì DỪNG):
-   • Trước bước 3: mọi verifier ĐÃ thấy B?         (nếu không → token B sẽ 401)
-   • Trước bước 5: token cuối A ký ĐÃ hết hạn?      (nếu không → token A sẽ 401)
-```
+- Trước bước 3: mọi verifier ĐÃ thấy B?         (nếu không → token B sẽ 401)
+- Trước bước 5: token cuối A ký ĐÃ hết hạn?      (nếu không → token A sẽ 401)
 
 ### Rollback — nếu khóa mới B "có vấn đề"
 
-```diagram
-Phát hiện B lỗi (vd KMS cấu hình sai, alg lệch) SAU khi promote:
-   • A vẫn đang [Retiring] và CÒN trong JWKS → đổi con trỏ ký NGƯỢC về A
-   • token đã lỡ ký bằng B: B vẫn trong JWKS (đang active) → vẫn verify được
-   • điều tra B, sửa, rồi rotate lại từ đầu
-   → Đây là lý do KHÔNG hủy A ngay khi promote B: overlap cũng là "mạng lưới an toàn" để rollback
-```
+Nếu B lỗi vận hành, chỉ chuyển ký lại bằng A khi A vẫn an toàn và public key A còn được verifier tin cậy. Giữ B để verify token đã ký bằng B nếu không bị compromise. Nếu khóa bị lộ, dùng runbook khẩn, không rollback sang khóa đã lộ.
 
 > [!TIP]
 > Tự động hóa quy trình này (cron + trạng thái khóa trong KMS/secret store) thay vì làm tay. Mỗi bước nên **idempotent**, và "khóa ký hiện hành" nên là một **con trỏ** (pointer) tới `kid` — rotate = đổi con trỏ, rollback = đổi con trỏ ngược lại, không deploy code.
@@ -202,12 +146,7 @@ Phát hiện B lỗi (vd KMS cấu hình sai, alg lệch) SAU khi promote:
 
 Overlap (thời gian giữ khóa cũ trong JWKS sau khi ngừng ký) phải **≥ tuổi thọ tối đa của token mà khóa cũ còn có thể đã ký**.
 
-```diagram
-overlap_tối_thiểu  ≥  max_token_lifetime  +  margin
-
-   max_token_lifetime = exp − iat lớn nhất bạn cấp
-   margin             = bù clock skew + độ trễ thao tác + độ trễ lan truyền (§8)
-```
+Tính overlap từ thời điểm A ký token cuối: **TTL dài nhất của các token do A ký + phần đệm** (gồm leeway và sai lệch vận hành cần thiết). Thời gian phát tán B trước cutover là một cửa sổ riêng.
 
 ### Nhiều loại token ký bằng cùng khóa → lấy loại sống lâu nhất
 
@@ -217,24 +156,19 @@ overlap_tối_thiểu  ≥  max_token_lifetime  +  margin
 | id token (OIDC) | 1h | **1h** ← loại dài nhất quyết định |
 | → overlap thực tế | | 1h + margin |
 
-```diagram
-Bẫy: tính overlap theo access token (15') nhưng id token (1h) cũng ký cùng khóa
-   → gỡ khóa sau 20' → id token còn hạn tới 40' nữa bỗng 401
-   → LUÔN lấy max trên TẤT CẢ loại token ký bằng khóa đó
-```
+Nếu cùng khóa ký access token 15 phút và ID token 1 giờ, đừng tính overlap chỉ theo access token. Gỡ khóa sau 20 phút có thể làm ID token còn hạn không verify được.
 
 ### Token dài hạn làm overlap "phình" — và cách xử lý
 
-```diagram
-Nếu refresh/long-lived token = JWT ký, TTL 7 ngày:
-   → overlap phải ≥ 7 ngày → khóa cũ "sống" 7 ngày sau khi ngừng ký → rất bất tiện
+**Nếu refresh/long-lived token = JWT ký, TTL 7 ngày**
 
-CÁC HƯỚNG:
-   • Tách khóa: access (ngắn) và refresh (dài) dùng KHÓA RIÊNG → rotate độc lập
-   • Refresh KHÔNG là JWT tự-verify mà là opaque token tra DB (revoke tức thì,
-     không phụ thuộc overlap khóa) — xem revocation/logout
-   • Rút ngắn TTL token dài + dùng refresh để gia hạn
-```
+**→ overlap phải ≥ 7 ngày → khóa cũ "sống" 7 ngày sau khi ngừng ký → rất bất tiện**
+
+**CÁC HƯỚNG**
+
+- Tách khóa: access (ngắn) và refresh (dài) dùng KHÓA RIÊNG → rotate độc lập
+- Refresh KHÔNG là JWT tự-verify mà là opaque token tra DB (revoke tức thì, không phụ thuộc overlap khóa) — xem revocation/logout
+- Rút ngắn TTL token dài + dùng refresh để gia hạn
 
 > [!IMPORTANT]
 > Refresh token thường **KHÔNG nên** là JWT ký bằng cùng khóa với access token, đúng vì lý do overlap này (và vì revoke). Token càng dài hạn thì càng nên là opaque + tra store, để rotate khóa ký access không bị token dài kéo dài overlap.
@@ -245,36 +179,29 @@ CÁC HƯỚNG:
 
 Verifier cache JWKS (xem [JWK & JWKS — Deep Dive §8](/cryptography/jwk-and-jwks/)), nên luôn có **độ trễ** giữa lúc bạn cập nhật JWKS và lúc *mọi* verifier thấy thay đổi. Trong hệ thống thật, độ trễ này là **tổng nhiều lớp**:
 
-```diagram
-auth-svc cập nhật JWKS
-   │
-   ├─ CDN/edge cache (nếu JWKS qua CDN)      TTL_cdn
-   ├─ verifier region A cache                TTL_app
-   ├─ verifier region B cache (đồng bộ chậm) TTL_app + độ trễ replicate
-   └─ verifier on-prem/đối tác               TTL_app (có thể dài hơn)
-
-độ_trễ_lan_truyền_thực_tế = MAX trên toàn fleet (không phải min, không phải trung bình)
+```d2 title="Public key mới phải đi qua các lớp cache trước khi đổi khóa ký"
+direction: right
+issuer: Issuer công bố JWKS
+edge: CDN cache, nếu có
+region_a: Verifier vùng A
+region_b: Verifier vùng B
+issuer -> edge: Tập khóa có cả A và B
+edge -> region_a: Sau khi refresh cache
+edge -> region_b: Sau khi refresh cache
 ```
 
-```diagram
-Hệ quả cho hai chiều rotate:
+| Thay đổi | Kiểm tra trước thao tác |
+| --- | --- |
+| Bắt đầu ký bằng B | Probe từng nhóm verifier hoặc xác nhận đường lấy B đã sẵn sàng; tính cả cache nhiều lớp |
+| Gỡ A theo lịch | Chờ hết cửa sổ verify của token A; theo dõi cache và lỗi |
+| Vô hiệu A do rò khóa | Có thể cần chặn `kid` ở verifier; xóa trên JWKS không vô hiệu cache ngay |
 
-  Thêm khóa MỚI (Pending → Active):
-     phải đợi ≥ MAX(độ trễ lan truyền) trước khi ký bằng nó
-        (region chậm nhất chưa thấy B → token B 401 ở region đó)
+**Đường an toàn**
 
-  Gỡ khóa CŨ (Retiring → Retired):
-     verifier có thể còn cache khóa cũ thêm tới TTL — vô hại
-        (chỉ là verify được lâu hơn chút, không sai)
-```
-
-```diagram
-Đường an toàn:
-   • Đặt TTL cache JWKS hợp lý (vd 5–15') và ĐỒNG NHẤT giữa các region nếu được
-   • Pending → Active đợi ≥ MAX cache/CDN TTL toàn hệ
-   • margin trong overlap phải cộng thêm độ trễ lan truyền này
-   • Hỗ trợ refetch-khi-kid-lạ ở verifier để rút ngắn rủi ro Pending
-```
+- Đặt TTL cache JWKS hợp lý (vd 5–15') và ĐỒNG NHẤT giữa các region nếu được
+- Pending → Active đợi ≥ MAX cache/CDN TTL toàn hệ
+- margin trong overlap phải cộng thêm độ trễ lan truyền này
+- Hỗ trợ refetch-khi-kid-lạ ở verifier để rút ngắn rủi ro Pending
 
 > [!WARNING]
 > Sai lầm hay gặp ở hệ multi-region/CDN: tính TTL theo cache *ứng dụng* (10') mà quên CDN trước nó cũng cache (vd 1h). Region sau CDN có thể không thấy khóa mới tới **1 giờ** → token mới 401 cả giờ. Luôn lấy **MAX** mọi lớp cache.
@@ -285,29 +212,21 @@ Hệ quả cho hai chiều rotate:
 
 Mô hình mạnh nhất cho production: private key **sinh ra và sống trong KMS/HSM**, không bao giờ export. App ký bằng cách **gọi API** của KMS, không cầm key.
 
-```diagram
-        ┌──────────── KMS / HSM ───────────┐
-        │  private key (KHÔNG export được) │
-auth-svc ──Sign(kid, signingInput)──▶│  ký bên trong, trả về chữ ký        │
-        │  public key  ──export──▶ JWKS    │
-        └──────────────────────────────────┘
-
-→ App-server bị xâm nhập KHÔNG làm lộ private key
-  (kẻ tấn công chỉ ký được TRONG KHI còn quyền gọi API — thu hồi quyền là chặn ngay)
+```d2 title="Issuer yêu cầu KMS/HSM ký mà không nhận private key"
+shape: sequence_diagram
+issuer: Auth Server
+kms: KMS / HSM
+issuer -> kms: "Yêu cầu ký bằng key version active"
+kms."Thao tác ký chạy trong ranh giới thiết bị; private key không xuất ra"
+kms -> issuer: "Trả chữ ký để ghép vào JWS" {style.stroke-dash: 4}
 ```
 
 ### Rotate khi dùng KMS
 
-```diagram
-Rotate = tạo "key version" mới trong KMS:
-   1. Tạo version mới (V2). Export public key V2 → publish vào JWKS (Pending).
-   2. Chờ lan truyền (§8).
-   3. Đổi con trỏ "kid ký hiện hành" → V2 (Active). V1 → Retiring.
-   4. Sau overlap, ngừng cho phép Sign bằng V1; gỡ public V1 khỏi JWKS (Retired).
-
-Lưu ý: KMS có "auto-rotate" nhưng thường KHÔNG tự lo overlap JWKS/kid của bạn
-   → vẫn phải tự quản vòng đời public key trong JWKS theo §4–§6.
-```
+1. Tạo key version V2 và publish public key V2 vào JWKS.
+2. Kiểm verifier có thể xác minh token của V2.
+3. Đổi key version đang ký sang V2; V1 chỉ còn dùng để verify.
+4. Gỡ public key V1 khi đủ overlap; vô hiệu hoặc hủy V1 theo chính sách KMS.
 
 ```javascript
 // Ví dụ ý niệm với AWS KMS (asymmetric sign)
@@ -335,11 +254,10 @@ async function signJWT(signingInput, keyId) {
 
 Khi private key **bị lộ**, ưu tiên đảo ngược: không chờ overlap, vì khóa lộ nghĩa là kẻ tấn công **đang ký token giả** bằng nó.
 
-```diagram
-Rotate ĐỊNH KỲ:  ưu tiên zero-downtime → giữ overlap dài, không vội gỡ khóa cũ
-Rotate KHẨN CẤP: ưu tiên chặn token giả → gỡ/đánh dấu khóa lộ NGAY,
-                 chấp nhận đăng xuất cưỡng bức người dùng hợp lệ
-```
+| Tình huống | Ưu tiên |
+| --- | --- |
+| Xoay định kỳ | Giữ overlap để token cũ còn hạn không gãy |
+| Khóa bị lộ | Chặn khóa bị lộ theo runbook; chấp nhận yêu cầu đăng nhập lại hoặc gián đoạn nếu cần |
 
 ### Runbook khẩn (thứ tự thao tác)
 
@@ -373,24 +291,17 @@ aws kms disable-key --key-id <A>     # hoặc gỡ quyền kms:Sign khỏi role 
 
 Rotate "mù" rất nguy hiểm: bạn không biết còn ai dùng khóa cũ trước khi gỡ. Phát metric theo `kid`:
 
-```diagram
-Metric nên có (gắn nhãn theo kid):
-   • jwt_sign_total{kid}      — đang ký bằng kid nào (chỉ 1 kid active nên có số)
-   • jwt_verify_total{kid}    — verify theo kid → thấy khóa cũ còn được dùng nhiều không
-   • jwt_verify_fail{kid,reason="unknown_kid"} — token tham chiếu kid không có trong JWKS
-   • jwks_refetch_total       — tần suất refetch (đột biến = kid lạ/tấn công)
+| Metric minh họa | Trả lời câu hỏi |
+| --- | --- |
+| `jwt_sign_total{kid}` | Issuer đang ký bằng khóa nào? |
+| `jwt_verify_total{kid}` | Token do khóa nào ký vẫn đang được xác minh? |
+| `jwt_verify_failures_total{reason}` | Lỗi chọn khóa hay xác minh có tăng sau cutover? |
 
-Quy tắc gỡ khóa AN TOÀN (thay cho "đợi đủ giờ" mù):
-   chỉ Retired một kid khi  jwt_verify_total{kid=cũ} ≈ 0 trong một khoảng đủ dài
-   → "data-driven retirement": gỡ khi thực sự không còn ai dùng
-```
+**Cảnh báo nên đặt**
 
-```diagram
-Cảnh báo nên đặt:
-   • verify_fail{reason="unknown_kid"} tăng vọt  → có thể gỡ khóa quá sớm (sự cố §1)
-   • vẫn còn verify{kid=retiring} sát giờ Retired → overlap chưa đủ, hoãn gỡ
-   • sign bằng >1 kid cùng lúc                    → con trỏ active bị nhập nhằng
-```
+- verify_fail\{reason="unknown_kid"\} tăng vọt  → có thể gỡ khóa quá sớm (sự cố §1)
+- vẫn còn verify\{kid=retiring\} sát giờ Retired → overlap chưa đủ, hoãn gỡ
+- sign bằng \>1 kid cùng lúc                    → con trỏ active bị nhập nhằng
 
 > [!TIP]
 > Kết hợp timeline cố định (§5) với "data-driven retirement" (§11): dùng overlap tối thiểu làm sàn, nhưng chỉ thực sự gỡ khóa khi metric xác nhận `verify{kid}` đã về 0. Vừa an toàn vừa không giữ khóa cũ lâu hơn cần thiết.
@@ -490,31 +401,9 @@ async function verify(token) {
 
 ## 14. Tóm tắt — Cheat sheet
 
-```diagram
-╭───────────────────────────────────────────────────────────────╮
-│  ROTATE ≠ thay thế tức thời. ROTATE = chuyển tiếp có OVERLAP. │
-│                                                               │
-│  Vòng đời khóa:  Pending → Active → Retiring → Retired        │
-│     Pending : trong JWKS, CHƯA ký (đợi lan truyền ≥ MAX TTL)  │
-│     Active  : khóa đang ký (1 khóa duy nhất, là con trỏ kid)  │
-│     Retiring: ngừng ký, VẪN verify token cũ (+ mạng rollback) │
-│     Retired : gỡ khỏi JWKS, hủy private key                   │
-│                                                               │
-│  2 bất biến:                                                  │
-│     (1) khóa mới VÀO JWKS trước khi ký bằng nó                │
-│     (2) khóa cũ Ở LẠI tới khi token cuối nó ký hết hạn        │
-│                                                               │
-│  overlap ≥ max_token_lifetime(mọi loại) + margin              │
-│           margin gồm clock skew + thao tác + lan truyền (MAX  │
-│           cache app + CDN + multi-region)                     │
-│                                                               │
-│KMS/HSM: private key không export; ký qua API → app lộ ≠ key lộ│
-│  GIÁM SÁT: metric verify{kid} → gỡ khi ≈0 (data-driven)       │
-│                                                               │
-│  Định kỳ → zero-downtime (overlap dài + rollback).            │
-│  Lộ khóa → gỡ NGAY + runbook + revoke refresh (chặn token giả)│
-╰───────────────────────────────────────────────────────────────╯
-```
+- Công bố B trước và xác nhận verifier thấy B.
+- Chuyển ký sang B; giữ A để verify đến hết cửa sổ chấp nhận.
+- Theo dõi lỗi chọn khóa và diễn tập rollback. Nếu lộ khóa, dùng runbook khẩn thay vì quy trình định kỳ.
 
 **3 nguyên tắc xương sống:**
 

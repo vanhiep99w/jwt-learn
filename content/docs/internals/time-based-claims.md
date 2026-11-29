@@ -27,16 +27,7 @@ Bỏ quên `exp` là lỗi sơ đẳng nhưng vẫn gặp: token sinh ra mà kh�
 
 Để dễ hình dung vị trí của ba claim trên dòng thời gian của một token:
 
-```diagram
-   Dòng thời gian của một token:
-   ─────┬───────────┬───────────────────────┬──────────►
-        │ iat       │ nbf                   │ exp
-        │           │                       │
-   (phát hành)  (bắt đầu      |     (hết hạn —
-                 hiệu lực)    │      reject mọi request)
-                               │
-                     ← khoảng token hợp lệ →
-```
+Ba mốc không cùng chức năng: `iat` ghi lúc phát hành, `nbf` chặn dùng quá sớm, `exp` chặn dùng quá muộn. Sơ đồ ở mục tiếp theo minh họa cửa sổ chấp nhận.
 
 - **`iat`** (Issued At) — thời điểm token được phát hành, chỉ mang ý nghĩa ghi chú.
 - **`nbf`** (Not Before) — token chỉ bắt đầu có hiệu lực từ thời điểm này (trước đó verifier phải reject).
@@ -71,19 +62,11 @@ valid -> expired: Có thể chấp nhận khi nbf ≤ now < exp
 
 Hiểu bằng đời thường — JWT giống **vé xem phim**:
 
-```diagram
-   ┌─────────────────────────────────────────────┐
-   │  VÉ XEM PHIM                                │
-   │                                             │
-   │  iat: vé in lúc 18:00    (khi vé được phát) │
-   │  nbf: vào rạp từ 19:30   (cửa mở lúc 19:30) │
-   │  exp: vé hết hạn 20:15   (phim chiếu 20:15) │
-   │                                             │
-   │  ─ 19:00 đến rạp → cửa CHƯA mở (nbf)        │
-   │  ─ 19:30 đến rạp → vào được ✓               │
-   │  ─ 20:30 đến rạp → phim đã chiếu, hết (exp) │
-   └─────────────────────────────────────────────┘
-```
+| Giờ minh họa | Claim tương ứng | Ý nghĩa |
+| --- | --- | --- |
+| 18:00 | `iat` | Vé được in |
+| 19:30 | `nbf` | Bắt đầu được vào |
+| 20:15 | `exp` | Vé không còn được chấp nhận |
 
 - **`iat`** = thời điểm in vé (có thể dùng để giới hạn tuổi vé)
 - **`nbf`** = cửa rạp mở lúc nào (trước đó không cho vào)
@@ -100,16 +83,7 @@ Hiểu bằng đời thường — JWT giống **vé xem phim**:
 
 ### 3.1. exp làm gì
 
-```diagram
-   Token: { "sub": "u1", "exp": 1735689600 }
-
-   Verifier nhận request kèm token:
-      now = current Unix timestamp
-      if now >= exp:
-         → REJECT (401, "token expired")
-      else:
-         → chấp nhận (còn hiệu lực)
-```
+Không tính leeway, verifier chấp nhận về mặt thời hạn khi `now < exp`. Tại đúng `exp`, token đã hết hạn; lấy `now` từ đồng hồ server.
 
 `exp` là **hạn sử dụng** của token. Giống sữa có hạn sử dụng — qua hạn, dù sữa trông vẫn tốt, vứt đi.
 
@@ -117,24 +91,10 @@ Hiểu bằng đời thường — JWT giống **vé xem phim**:
 
 `exp` không giữ cho token "không bị lộ" — nó giới hạn **thời gian kẻ tấn công có window dùng token đã lộ**.
 
-```diagram
-   Token CÓ exp (vd 15 phút):
-   ┌─────────────────────────────────────────┐
-   │ 00:00: phát hành token (exp=00:15)      │
-   │ 00:05: token bị lộ (WiFi sniff)         │
-   │ 00:05–00:15: kẻ tấn công DÙNG ĐƯỢC      │ ← window 10 phút
-   │ 00:15: token hết hạn → vô dụng          │
-   └─────────────────────────────────────────┘
-   Thiệt hại tối đa: 10 phút sử dụng
-
-   Token KHÔNG có exp:
-   ┌─────────────────────────────────────────┐
-   │ 00:00: phát hành token                  │
-   │ 00:05: token bị lộ                      │
-   │ 00:05 → ∞: kẻ tấn công dùng MÃI MÃI     │ ← window VÔ HẠN
-   └─────────────────────────────────────────┘
-   Thiệt hại tối đa: VÔ HẠN (cho đến khi admin revoke)
-```
+| Policy | Hệ quả khi token bị lộ |
+| --- | --- |
+| Có `exp` và TTL ngắn | Cửa sổ tái sử dụng bị giới hạn bởi thời gian còn lại |
+| Không yêu cầu `exp` | Có thể không có mốc hết hạn để verifier từ chối; còn phụ thuộc các kiểm soát khác |
 
 <Callout type="error" title="exp là primary defense khi token bị lộ">
 Không có cách nào đảm bảo token không bao giờ bị lộ — XSS, WiFi sniff, log leak, malware đều có thể lộ token. **`exp` là lớp phòng thủ cuối**: khi token đã lộ, `exp` giới hạn window thiệt hại. Access token ngắn (5-15 phút) → dù lộ, kẻ tấn công chỉ có 15 phút. Đó là lý do access token PHẢI có `exp` ngắn, refresh token mới cho dài hơn.
@@ -144,13 +104,7 @@ Không có cách nào đảm bảo token không bao giờ bị lộ — XSS, WiF
 
 Đây là điểm dễ quên: **`exp` là tuỳ chọn trong RFC**. Một token không có `exp` vẫn là JWT hợp lệ về mặt cấu trúc. Nhiều thư viện verify **không reject** token thiếu `exp` theo mặc định — chúng chỉ reject nếu `exp` có *và* đã quá hạn.
 
-```diagram
-   Token A: { "sub":"u1", "exp": 1735689600 }
-            → verifier check exp → reject nếu quá hạn ✓
-
-   Token B: { "sub":"u1" }   ← KHÔNG có exp
-            → verifier mặc định: không check gì → chấp nhận MÃI ⚠
-```
+Một số thư viện chỉ kiểm `exp` **nếu field tồn tại**. Nếu profile yêu cầu thời hạn, cấu hình claim bắt buộc và test token thiếu `exp` bị từ chối.
 
 > [!IMPORTANT]
 > Phải config verifier **require `exp`** — reject mọi access token không có `exp`. Vì `jsonwebtoken` (Node) và nhiều thư viện **không có option require native**, phải check thủ công sau khi verify: `if (payload.exp === undefined) throw`. Trong PyJWT: kiểm tra `payload.get('exp') is not None` sau decode. Mặc định các thư viện **không require** — đây là gap chết người.
@@ -171,27 +125,11 @@ Không có cách nào đảm bảo token không bao giờ bị lộ — XSS, WiF
 | **Giảm window replay** | Token nghi bị sniff | Phát hành token mới với `nbf` = sau khi phát hiện |
 | **Đồng bộ multi-region** | Token cấp ở region khác giờ | Tránh race condition giữa các region |
 
-```diagram
-   Tình huống: subscription start
-   ┌─────────────────────────────────────────────────┐
-   │ 12/30: user mua subscription                    │
-   │        → cấp token: nbf=01/01, exp=01/30        │
-   │ 12/30: user dùng token → REJECT (chưa tới nbf)  │
-   │ 01/01: user dùng token → ✓ (đã tới nbf)         │
-   │ 01/30: token hết hạn (exp)                      │
-   └─────────────────────────────────────────────────┘
-```
+Ví dụ token cho một quyền đã được cấp nhưng chỉ bắt đầu từ ngày 1/1 có thể đặt `nbf` tại mốc đó. Cách này chỉ phù hợp khi chính sách chấp nhận cấp credential trước; vẫn phải kiểm chính sách nghiệp vụ ở server.
 
 ### 4.2. Verify nbf đúng cách
 
-```diagram
-   Verifier logic:
-      now = current timestamp
-      if (nbf present AND now < nbf):
-         → REJECT (401, "token not yet valid")
-      else:
-         → tiếp tục check exp, iss, aud...
-```
+Nếu có `nbf`, từ chối khi `now < nbf` (hoặc `now < nbf - leeway` nếu cấu hình). Khi `now == nbf`, kiểm tra thời điểm bắt đầu đã đạt.
 
 `nbf` chỉ check **nếu có** trong token. Token không có `nbf` = hiệu lực ngay lập tức.
 
@@ -206,27 +144,15 @@ Không có cách nào đảm bảo token không bao giờ bị lộ — XSS, WiF
 
 ### 5.1. iat dùng để làm gì
 
-```diagram
-   Token: { "sub":"u1", "iat":1735689000, "exp":1735690000 }
-
-   iat dùng để:
-   ├── Tính tuổi token: now - iat = "token này 5 phút tuổi"
-   ├── Detect token cũ bất thường (đã exp nhưng vẫn gửi)
-   ├── Audit: token này cấp khi nào?
-   └── Rotate: nếu iat quá cũ, ép refresh
-```
+- Tính tuổi token bằng `now - iat` nếu policy cần giới hạn tuổi tối đa.
+- Dùng để đối chiếu `tokensValidAfter` nếu hệ thống có chính sách thu hồi theo thời điểm.
+- Không coi `iat` là thời hạn hoặc bằng chứng token chưa từng được dùng.
 
 ### 5.2. iat không phải để verify
 
 Đừng nhầm `iat` với `exp`. `iat` **không bao giờ** dùng để reject — nó chỉ ghi chú.
 
-```diagram
-   SAI:  if (now - iat > max_age) reject("token too old")
-         → dùng iat như exp thứ hai, sai mục đích
-
-   ĐÚNG: exp quyết định "còn hiệu lực không"
-         iat chỉ để audit/log/rotate logic
-```
+`exp` và max age là hai kiểm tra khác nhau. Nếu API có chính sách “token không quá 15 phút kể từ lúc cấp”, có thể yêu cầu và kiểm `iat`; điều đó không thay thế `exp`.
 
 <Callout title="iat hữu ích cho rotation">
 Một pattern phổ biến: service check `iat` để biết token có cần rotate không. Vd: nếu `iat` quá 7 ngày (refresh token), ép user đăng nhập lại. Đây không phải verify (token vẫn hợp lệ về exp), mà là **policy rotation** chủ động. `iat` cung cấp dữ liệu để ra quyết định policy, không phải để reject.
@@ -236,15 +162,7 @@ Một pattern phổ biến: service check `iat` để biết token có cần rot
 
 Khi cả 3 cùng có mặt (thường là vậy), quan hệ logic phải là:
 
-```diagram
-   iat ≤ nbf ≤ exp
-
-   iat: phát hành lúc 18:00
-   nbf: hiệu lực từ 19:30 (≥ iat — không hiệu lực trước khi phát hành!)
-   exp: hết hạn lúc 20:15 (≥ nbf — phải hiệu lực trước khi hết hạn)
-
-   ⚠ Nếu nbf < iat hoặc exp < nbf → token sai logic, verifier nên reject
-```
+Trong ví dụ trên, `iat ≤ nbf < exp`. `nbf` có thể vắng mặt; không áp đặt thứ tự với `iat` nếu profile không yêu cầu. Nếu có cả `nbf` và `exp`, chính sách cần một cửa sổ có thể sử dụng.
 
 ---
 
@@ -254,13 +172,11 @@ Khi cả 3 cùng có mặt (thường là vậy), quan hệ logic phải là:
 
 ### 6.1. Vì sao có clock skew
 
-```diagram
-   Auth Server:    12:00:00.000
-   API Server:     11:59:58.500   ← chậm 1.5 giây so với auth
-   Client mobile:  12:00:01.200   ← nhanh 1.2 giây
-
-   Mỗi máy đều "think" giờ mình đúng, nhưng thực tế chênh nhau vài giây
-```
+| Máy | Giờ tại cùng một thời điểm |
+| --- | --- |
+| Issuer | 12:00:00.000 |
+| API | 11:59:58.500 (chậm 1,5 giây) |
+| Mobile | 12:00:01.200 (nhanh 1,2 giây) |
 
 Nguồn gây chênh lệch:
 
@@ -273,32 +189,16 @@ Nguồn gây chênh lệch:
 
 Không có clock skew tolerance, token **bị reject oan** liên tục:
 
-```diagram
-   Auth server phát hành: exp = 12:00:00 (giờ auth server)
-   API server verify lúc: 12:00:01 (giờ API server, nhanh hơn 1 giây)
-   → API server: now (12:00:01) >= exp (12:00:00) → REJECT "expired"
-
-   Nhưng thực tế token mới hết hạn 1 giây trước (theo API server),
-   theo auth server thì vẫn còn 1 giây → reject OAN
-```
+Ở sát `exp`, verifier chạy nhanh có thể từ chối sớm; verifier chạy chậm có thể chấp nhận lâu hơn dự kiến. Tương tự, verifier chạy chậm có thể thấy chưa tới `nbf` dù issuer đã coi token có hiệu lực.
 
 ### 6.3. Giải pháp: clock skew tolerance (leeway)
 
 Mọi thư viện JWT đều có option **clock skew tolerance** — cho phép lệch vài giây:
 
-```diagram
-   exp = 12:00:00
-   clockSkew = 60 giây
-
-   Verifier logic:
-      now = current timestamp
-      if (now > exp + clockSkew):   ← cho phép lệch 60s
-         → REJECT
-      else:
-         → accept
-
-   Tức là: token có exp 12:00:00 vẫn dùng được tới 12:01:00 (với skew 60s)
-```
+| Kiểm tra khi có đệm `L` | Điều kiện |
+| --- | --- |
+| Chưa hết hạn | `now < exp + L` |
+| Đã tới thời điểm dùng | `now >= nbf - L` nếu có `nbf` |
 
 | Thư viện | Option |
 |----------|--------|
@@ -327,20 +227,7 @@ Bao lâu thì token nên hết hạn? Câu trả lời phụ thuộc loại toke
 
 ### 7.1. Vì sao access token phải NGẮN
 
-```diagram
-   Access token 15 phút + Refresh token 7 ngày:
-   ┌───────────────────────────────────────────────┐
-   │ 00:00: access token T1 cấp (exp 00:15)        │
-   │ 00:15: access token T1 hết hạn                │
-   │        → dùng refresh token → cấp T2 mới      │
-   │ 00:30: T2 hết hạn → refresh → T3              │
-   │ ...                                           │
-   │ 7 ngày: refresh token hết hạn → đăng nhập lại │
-   └───────────────────────────────────────────────┘
-
-   Nếu access token T1 bị lộ: window thiệt hại = 15 phút
-   Nếu refresh token bị lộ: window = 7 ngày (nhưng lưu ở nơi an toàn hơn)
-```
+Ví dụ access token 15 phút hết hạn ở phút 15. Refresh token còn hiệu lực cho phép client xin access token mới, nhưng không kéo dài `exp` của token đã phát.
 
 Nguyên lý: **token mang đi (access) ngắn + token lưu kỹ (refresh) dài**. Access token đi trong mọi request → dễ lộ → ngắn. Refresh token chỉ dùng 1 endpoint → khó lộ hơn → dài hơn nhưng phải lưu kỹ (httpOnly cookie, không localStorage). Chi tiết: [access-token-vs-refresh-token](/lifecycle/access-token-vs-refresh-token/).
 
@@ -356,16 +243,7 @@ Bài toán liên quan chặt chẽ với time claims: **replay attack** — kẻ
 
 ### 8.1. Replay attack là gì
 
-```diagram
-   00:00: user gọi POST /api/transfer (amount=100)
-          → request kèm Authorization: Bearer eyJ...token
-          → server xử lý, chuyển 100
-
-   00:05: kẻ tấn công (đã sniff token) dùng lại:
-          POST /api/transfer (amount=10000)
-          Authorization: Bearer eyJ...token  (cùng token, còn hiệu lực)
-          → server: token ✓ → xử lý chuyển 10000  💀
-```
+Một Bearer token còn hạn không tự chứng minh request là lần đầu. Với thao tác nhạy cảm, thiết kế chống thực thi lặp theo mục đích nghiệp vụ và đừng dựa riêng vào TTL.
 
 Token hợp lệ, chưa hết hạn, chữ ký đúng — server không cách nào biết đây là "token bị dùng lại" chứ không phải user chủ động.
 
@@ -377,18 +255,9 @@ Token hợp lệ, chưa hết hạn, chữ ký đúng — server không cách n�
 | **Nonce/jti** | Token có ID duy nhất, server track đã dùng | Chặn replay từng token |
 | **HTTPS + HSTS** | Mã hoá đường truyền | Ngăn sniff từ đầu |
 
-```diagram
-   Lớp 1 (TTL): access token 15 phút
-                → replay chỉ dùng được trong 15 phút
-
-   Lớp 2 (jti): token có jti (UUID)
-                server lưu "đã thấy jti này" → reject lần 2
-                → chặn hoàn toàn replay (nhưng cần server stateful)
-
-   Lớp 3 (HTTPS): mã hoá đường truyền
-                → kẻ tấn công không sniff được token từ đầu
-                → ngừa từ gốc
-```
+- Giới hạn thời hạn và audience của access token.
+- Với credential dùng một lần, kiểm và ghi trạng thái sử dụng nguyên tử; `jti` chỉ là định danh.
+- Với thao tác thanh toán hoặc tạo đơn, dùng idempotency theo nghiệp vụ. Nếu cần thu hẹp rủi ro replay credential, đánh giá sender-constrained token.
 
 > [!NOTE]
 > `jti` (JWT ID) là claim duy nhất của từng token — như số serial trên vé. Khi dùng kết hợp với server tracking, `jti` biến token thành **one-time use** (dùng 1 lần rồi vứt). Nhưng điều này đánh mất tính **stateless** của JWT — server phải lưu set các `jti` đã thấy. Trade-off: stateless (không cần jti tracking) vs anti-replay (cần jti tracking). Đa số chọn stateless + TTL ngắn + HTTPS.
@@ -399,27 +268,13 @@ Token hợp lệ, chưa hết hạn, chữ ký đúng — server không cách n�
 
 ### 9.1. Bẫy 1: dùng thời gian client để verify
 
-```diagram
-   SAI:  client gửi timestamp trong request
-         server: if (clientTime > exp) reject
-         → kẻ tấn công gửi clientTime giả (nhỏ hơn exp) → bypass
-
-   ĐÚNG: server dùng ĐỒNG HỒ CỦA CHÍNH MÌNH (server clock)
-         → không tin timestamp từ client
-```
+Verifier phải dùng đồng hồ server. Không dùng timestamp do client gửi làm `now` cho kiểm tra `exp` hoặc `nbf`.
 
 Thời gian verify phải luôn là **đồng hồ server**, không bao giờ dùng thời gian client gửi. Đây là lý do `exp`/`nbf`/`iat` được verify bằng `Date.now()` của server, không phải giá trị từ request.
 
 ### 9.2. Bẫy 2: timezone mess
 
-```diagram
-   SAI:  exp = "2025-12-31 23:59:59 GMT+7"
-         → chuỗi ISO, không phải Unix timestamp
-         → thư viện reject hoặc parse sai
-
-   ĐÚNG: exp = 1735689599  (Unix timestamp UTC)
-         → độc lập timezone, chuẩn RFC
-```
+Dùng NumericDate (số giây), không dùng chuỗi ISO hoặc chuỗi giờ địa phương cho `exp`, `nbf` và `iat`. Timezone chỉ cần khi hiển thị cho người đọc.
 
 Tất cả time claims phải là **Unix timestamp (UTC)**, không bao giờ dùng chuỗi ngày giờ có timezone. TimeZone gây confusion và bug parse.
 
@@ -494,18 +349,10 @@ Pattern giống nhau ở mọi ngôn ngữ: (1) thư viện tự check `exp`/`nb
 
 **Ba claim thời gian:**
 
-```diagram
-╭────────────────────────────────────────────────────────────────────╮
-│              TIME CLAIMS — CHEAT SHEET                             │
-│                                                                    │
-│  exp  — Expiration  — khi nào hết hạn    ★ QUAN TRỌNG NHẤT         │
-│  nbf  — Not Before  — khi nào bắt đầu hiệu lực                     │
-│  iat  — Issued At   — khi nào phát hành (chỉ thông tin)            │
-│                                                                    │
-│  Format: Unix timestamp (số giây từ 01/01/1970 UTC)                │
-│  Quan hệ: iat ≤ nbf ≤ exp                                          │
-╰────────────────────────────────────────────────────────────────────╯
-```
+- `exp`: thời điểm từ đó token không còn hợp lệ.
+- `nbf`: thời điểm sớm nhất token có thể dùng, nếu có.
+- `iat`: thời điểm cấp; dùng khi có chính sách kiểm tuổi hoặc thu hồi theo mốc.
+- Đồng bộ đồng hồ, chỉ cấu hình leeway đủ bù sai số, và bỏ qua quyền trong token cho tới khi verify đạt.
 
 **5 nguyên tắc bất di bất dịch:**
 
