@@ -1,5 +1,11 @@
 import { defineDocs, defineConfig } from 'fumadocs-mdx/config';
 import { visit } from 'unist-util-visit';
+import { remarkD2 } from '@vanhiep99w/docs-kit/d2';
+import { remarkCodeWalkthrough } from '@vanhiep99w/docs-kit/code-walkthrough';
+import { remarkCodeDiff } from '@vanhiep99w/docs-kit/code-diff';
+import { remarkProtocolExchange } from '@vanhiep99w/docs-kit/protocol-exchange';
+import { remarkTerminalSession } from '@vanhiep99w/docs-kit/terminal-session';
+import { remarkSpanWaterfall } from '@vanhiep99w/docs-kit/span-waterfall';
 
 type MdastNode = {
   type: string;
@@ -96,7 +102,23 @@ export const docs = defineDocs({
 
 export default defineConfig({
   mdxOptions: {
-    remarkPlugins: [remarkCallouts, remarkMermaid],
+    remarkPlugins: [
+      remarkCallouts,
+      remarkMermaid,
+      [remarkD2, {
+        sketch: false,
+        scale: 1,
+        interactive: true,
+        defaultCaption: 'Sơ đồ',
+        assetsRoot: 'content/assets/d2',
+        cacheDir: '.next/cache/docs-kit/d2',
+      }],
+      remarkCodeWalkthrough,
+      remarkCodeDiff,
+      remarkProtocolExchange,
+      remarkTerminalSession,
+      remarkSpanWaterfall,
+    ],
     rehypeCodeOptions: {
       themes: {
         light: 'github-light',
